@@ -1,0 +1,93 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+// PostgreSQL is required for Vercel/serverless deployment.
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Lead {
+  id                 String         @id @default(cuid())
+  fullName           String?
+  firstName          String?
+  lastName           String?
+  phone              String?
+  email              String?
+  source             String         @default("unknown")
+  campaignId         String?
+  campaignName       String?
+  formId             String?
+  formName           String?
+  city               String?
+  selectedBranch     String?
+  resolvedBranchId   String?
+  resolvedBranchName String?
+  message            String?
+  status             String         @default("pending")
+  errorMessage       String?
+  arboxResponse      String?
+  rawPayload         String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+  events             LeadEventLog[]
+
+  @@index([phone])
+  @@index([email])
+  @@index([status])
+  @@index([source])
+  @@index([resolvedBranchId])
+}
+
+model Branch {
+  id            String        @id @default(cuid())
+  name          String
+  arboxBranchId String?
+  isActive      Boolean       @default(true)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  routingRules  RoutingRule[]
+}
+
+model RoutingRule {
+  id        String   @id @default(cuid())
+  name      String
+  priority  Int      @default(100)
+  field     String
+  operator  String
+  value     String
+  branchId  String?
+  branch    Branch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([priority])
+  @@index([field])
+  @@index([isActive])
+}
+
+model AppSetting {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String?
+  isSecret  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model LeadEventLog {
+  id        String   @id @default(cuid())
+  leadId    String?
+  lead      Lead?    @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  step      String
+  status    String
+  message   String?
+  metadata  String?
+  createdAt DateTime @default(now())
+
+  @@index([leadId])
+  @@index([step])
+  @@index([status])
+}
