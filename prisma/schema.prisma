@@ -2,76 +2,69 @@ generator client {
   provider = "prisma-client-js"
 }
 
-// PostgreSQL is required for Vercel/serverless deployment.
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 model Lead {
-  id                 String         @id @default(cuid())
-  fullName           String?
-  firstName          String?
-  lastName           String?
-  phone              String?
-  email              String?
-  source             String         @default("unknown")
-  campaignId         String?
-  campaignName       String?
-  formId             String?
-  formName           String?
-  city               String?
-  selectedBranch     String?
-  resolvedBranchId   String?
-  resolvedBranchName String?
-  message            String?
-  status             String         @default("pending")
-  errorMessage       String?
-  arboxResponse      String?
-  rawPayload         String?
-  createdAt          DateTime       @default(now())
-  updatedAt          DateTime       @updatedAt
-  events             LeadEventLog[]
+  id                 String   @id @default(cuid())
+  fullName           String
+  firstName          String
+  lastName           String
+  phone              String
+  email              String
+  source             String   @default("unknown")
+  campaignId         String   @default("")
+  campaignName       String   @default("")
+  formId             String   @default("")
+  formName           String   @default("")
+  city               String   @default("")
+  selectedBranch     String   @default("")
+  resolvedBranchId   String   @default("")
+  resolvedBranchName String   @default("")
+  message            String   @default("")
+  status             String   @default("pending")
+  errorMessage       String   @default("")
+  arboxResponse      String   @default("")
+  rawPayload         String   @default("{}")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
-  @@index([phone])
-  @@index([email])
-  @@index([status])
-  @@index([source])
-  @@index([resolvedBranchId])
+  events LeadEventLog[]
 }
 
 model Branch {
-  id            String        @id @default(cuid())
+  id            String   @id @default(cuid())
   name          String
-  arboxBranchId String?
-  isActive      Boolean       @default(true)
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
-  routingRules  RoutingRule[]
+  arboxBranchId String
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  routingRules RoutingRule[]
 }
 
 model RoutingRule {
   id        String   @id @default(cuid())
   name      String
-  priority  Int      @default(100)
+  priority  Int      @default(0)
   field     String
   operator  String
   value     String
-  branchId  String?
-  branch    Branch?  @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  branchId  String
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@index([priority])
-  @@index([field])
-  @@index([isActive])
+  branch Branch @relation(fields: [branchId], references: [id])
 }
 
 model AppSetting {
   id        String   @id @default(cuid())
   key       String   @unique
-  value     String?
+  value     String
   isSecret  Boolean  @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -79,15 +72,12 @@ model AppSetting {
 
 model LeadEventLog {
   id        String   @id @default(cuid())
-  leadId    String?
-  lead      Lead?    @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  leadId    String
   step      String
   status    String
-  message   String?
-  metadata  String?
+  message   String
+  metadata  String   @default("{}")
   createdAt DateTime @default(now())
 
-  @@index([leadId])
-  @@index([step])
-  @@index([status])
+  lead Lead @relation(fields: [leadId], references: [id])
 }

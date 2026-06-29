@@ -1,0 +1,231 @@
+{
+  "leads": [
+    {
+      "fullName": "shajol kumar kundu",
+      "firstName": "shajol",
+      "lastName": "kumar kundu",
+      "phone": "01941353182",
+      "email": "shajol484@gmail.com",
+      "source": "manual",
+      "campaignId": "",
+      "campaignName": "summer123",
+      "formId": "",
+      "formName": "main",
+      "city": "Jashore",
+      "selectedBranch": "Tel Aviv",
+      "resolvedBranchId": "ARBOX_TLV_001",
+      "resolvedBranchName": "Tel Aviv",
+      "message": "",
+      "status": "failed",
+      "errorMessage": "Arbox API settings are incomplete. Please configure them in Settings.",
+      "rawPayload": "{\"fullName\":\"shajol kumar kundu\",\"phone\":\"01941353182\",\"email\":\"shajol484@gmail.com\",\"source\":\"manual\",\"campaignName\":\"summer123\",\"formName\":\"main\",\"city\":\"Jashore\",\"selectedBranch\":\"Tel Aviv\",\"message\":\"\"}",
+      "arboxResponse": "{}",
+      "id": "cmqxy0kouxmbhx0",
+      "createdAt": "2026-06-28T15:27:48.415Z",
+      "updatedAt": "2026-06-28T15:27:48.446Z"
+    }
+  ],
+  "branches": [
+    {
+      "name": "Tel Aviv",
+      "arboxBranchId": "ARBOX_TLV_001",
+      "isActive": true,
+      "id": "cmqxr3w8xzg3cab",
+      "createdAt": "2026-06-28T12:14:26.049Z",
+      "updatedAt": "2026-06-28T12:14:26.049Z"
+    },
+    {
+      "name": "Jerusalem",
+      "arboxBranchId": "ARBOX_JER_002",
+      "isActive": true,
+      "id": "cmqxr3w8x6pzvhz",
+      "createdAt": "2026-06-28T12:14:26.049Z",
+      "updatedAt": "2026-06-28T12:14:26.049Z"
+    },
+    {
+      "name": "Haifa",
+      "arboxBranchId": "ARBOX_HAI_003",
+      "isActive": true,
+      "id": "cmqxr3w8yn0vlhc",
+      "createdAt": "2026-06-28T12:14:26.050Z",
+      "updatedAt": "2026-06-28T12:14:26.050Z"
+    },
+    {
+      "name": "Default Branch",
+      "arboxBranchId": "ARBOX_DEF_000",
+      "isActive": true,
+      "id": "cmqxr3w8yk2dvj7",
+      "createdAt": "2026-06-28T12:14:26.050Z",
+      "updatedAt": "2026-06-28T12:14:26.050Z"
+    },
+    {
+      "name": "Tel Aviv",
+      "arboxBranchId": "ARBOX_TLV_001",
+      "isActive": true,
+      "id": "cmqxr6dzwc3ljv8",
+      "createdAt": "2026-06-28T12:16:22.364Z",
+      "updatedAt": "2026-06-28T12:16:22.364Z"
+    },
+    {
+      "name": "Jerusalem",
+      "arboxBranchId": "ARBOX_JER_002",
+      "isActive": true,
+      "id": "cmqxr6dzwy45teo",
+      "createdAt": "2026-06-28T12:16:22.364Z",
+      "updatedAt": "2026-06-28T12:16:22.364Z"
+    },
+    {
+      "name": "Haifa",
+      "arboxBranchId": "ARBOX_HAI_003",
+      "isActive": true,
+      "id": "cmqxr6dzwn4agl0",
+      "createdAt": "2026-06-28T12:16:22.364Z",
+      "updatedAt": "2026-06-28T12:16:22.364Z"
+    },
+    {
+      "name": "Default Branch",
+      "arboxBranchId": "ARBOX_DEF_000",
+      "isActive": true,
+      "id": "cmqxr6dzwtjuaju",
+      "createdAt": "2026-06-28T12:16:22.364Z",
+      "updatedAt": "2026-06-28T12:16:22.364Z"
+    }
+  ],
+  "routingRules": [
+    {
+      "name": "Tel Aviv Campaign",
+      "priority": 30,
+      "field": "campaign_name",
+      "operator": "contains",
+      "value": "Tel Aviv",
+      "branchId": "cmqxr3w8xzg3cab",
+      "isActive": true,
+      "id": "cmqxr3w8z7jn9ox",
+      "createdAt": "2026-06-28T12:14:26.051Z",
+      "updatedAt": "2026-06-28T12:14:26.051Z"
+    },
+    {
+      "name": "Jerusalem City",
+      "priority": 20,
+      "field": "city",
+      "operator": "equals",
+      "value": "Jerusalem",
+      "branchId": "cmqxr3w8x6pzvhz",
+      "isActive": true,
+      "id": "cmqxr3w8z7ihjaf",
+      "createdAt": "2026-06-28T12:14:26.051Z",
+      "updatedAt": "2026-06-28T12:14:26.051Z"
+    },
+    {
+      "name": "Haifa Form",
+      "priority": 10,
+      "field": "form_name",
+      "operator": "contains",
+      "value": "Haifa",
+      "branchId": "cmqxr3w8yn0vlhc",
+      "isActive": true,
+      "id": "cmqxr3w8zyirad7",
+      "createdAt": "2026-06-28T12:14:26.051Z",
+      "updatedAt": "2026-06-28T12:14:26.051Z"
+    },
+    {
+      "name": "Facebook Default",
+      "priority": 5,
+      "field": "source",
+      "operator": "equals",
+      "value": "facebook",
+      "branchId": "cmqxr3w8yk2dvj7",
+      "isActive": true,
+      "id": "cmqxr3w8z0n1y1v",
+      "createdAt": "2026-06-28T12:14:26.051Z",
+      "updatedAt": "2026-06-28T12:14:26.051Z"
+    },
+    {
+      "name": "Tel Aviv Campaign",
+      "priority": 30,
+      "field": "campaign_name",
+      "operator": "contains",
+      "value": "Tel Aviv",
+      "branchId": "cmqxr6dzwc3ljv8",
+      "isActive": true,
+      "id": "cmqxr6dzxs1d5k1",
+      "createdAt": "2026-06-28T12:16:22.365Z",
+      "updatedAt": "2026-06-28T12:16:22.365Z"
+    },
+    {
+      "name": "Jerusalem City",
+      "priority": 20,
+      "field": "city",
+      "operator": "equals",
+      "value": "Jerusalem",
+      "branchId": "cmqxr6dzwy45teo",
+      "isActive": true,
+      "id": "cmqxr6dzxwddg1s",
+      "createdAt": "2026-06-28T12:16:22.365Z",
+      "updatedAt": "2026-06-28T12:16:22.365Z"
+    },
+    {
+      "name": "Haifa Form",
+      "priority": 10,
+      "field": "form_name",
+      "operator": "contains",
+      "value": "Haifa",
+      "branchId": "cmqxr6dzwn4agl0",
+      "isActive": true,
+      "id": "cmqxr6dzxb9d3mc",
+      "createdAt": "2026-06-28T12:16:22.365Z",
+      "updatedAt": "2026-06-28T12:16:22.365Z"
+    },
+    {
+      "name": "Facebook Default",
+      "priority": 5,
+      "field": "source",
+      "operator": "equals",
+      "value": "facebook",
+      "branchId": "cmqxr6dzwtjuaju",
+      "isActive": true,
+      "id": "cmqxr6dzx57gz5b",
+      "createdAt": "2026-06-28T12:16:22.365Z",
+      "updatedAt": "2026-06-28T12:16:22.365Z"
+    }
+  ],
+  "appSettings": [],
+  "leadEventLogs": [
+    {
+      "leadId": "cmqxy0kouxmbhx0",
+      "step": "validate",
+      "status": "passed",
+      "message": "Validation passed",
+      "metadata": "{}",
+      "id": "cmqxy0kp487ljj1",
+      "createdAt": "2026-06-28T15:27:48.424Z"
+    },
+    {
+      "leadId": "cmqxy0kouxmbhx0",
+      "step": "duplicate-check",
+      "status": "passed",
+      "message": "No duplicate found",
+      "metadata": "{}",
+      "id": "cmqxy0kp5jyph0v",
+      "createdAt": "2026-06-28T15:27:48.425Z"
+    },
+    {
+      "leadId": "cmqxy0kouxmbhx0",
+      "step": "routing",
+      "status": "resolved",
+      "message": "Branch: Tel Aviv (ARBOX_TLV_001)",
+      "metadata": "{\"branchId\":\"ARBOX_TLV_001\",\"ruleName\":\"default\"}",
+      "id": "cmqxy0kpazzpatl",
+      "createdAt": "2026-06-28T15:27:48.430Z"
+    },
+    {
+      "leadId": "cmqxy0kouxmbhx0",
+      "step": "arbox-send",
+      "status": "failed",
+      "message": "Error: Arbox API settings are incomplete. Please configure them in Settings.",
+      "metadata": "{}",
+      "id": "cmqxy0kprx3l5p3",
+      "createdAt": "2026-06-28T15:27:48.447Z"
+    }
+  ]
+}
