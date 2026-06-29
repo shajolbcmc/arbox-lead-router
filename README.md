@@ -38,6 +38,53 @@ That's it. The JSON database initialises automatically on first run.
 
 ---
 
+## Admin Login Security
+
+The dashboard, leads pages, settings pages, and private API endpoints are protected by an admin login.
+
+Add these variables locally and in Vercel Environment Variables:
+
+```env
+ADMIN_PASSWORD="your-strong-admin-password"
+ADMIN_SESSION_SECRET="long-random-session-secret-at-least-32-chars"
+```
+
+Public endpoints that remain available without login:
+
+- `/login`
+- `/api/auth/login`
+- `/api/auth/logout`
+- `/api/health`
+- `/api/webhooks/facebook`
+- `/api/webhooks/website`
+
+Webhook endpoints still require their own verify token/signature or website webhook secret.
+
+---
+
+## Lead Import / Export
+
+The `/leads` page includes:
+
+- **Export CSV** — downloads all leads matching the current status/source filters.
+- **Import CSV** — uploads leads from a CSV file.
+
+Required import columns:
+
+```csv
+fullName,phone,email
+```
+
+Optional columns:
+
+```csv
+source,campaignName,formName,city,selectedBranch,message
+```
+
+By default, imported leads are saved to the dashboard only. Use the checkbox **Send imported leads to Arbox** only when you intentionally want to run the imported rows through the full Arbox sending pipeline.
+
+---
+
 ## Project Structure
 
 ```

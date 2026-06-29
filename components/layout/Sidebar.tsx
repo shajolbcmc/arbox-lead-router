@@ -2,7 +2,8 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
+import { useState } from 'react';
 
 const NAV = [
   { href: '/',           label: 'Dashboard',  icon: '◈' },
@@ -13,6 +14,21 @@ const NAV = [
 
 export default function Sidebar() {
   const path = usePathname();
+  const router = useRouter();
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  if (path.startsWith('/login')) return null;
+
+  const logout = async () => {
+    setLoggingOut(true);
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+      router.replace('/login');
+      router.refresh();
+    } finally {
+      setLoggingOut(false);
+    }
+  };
 
   return (
     <aside className="w-56 shrink-0 bg-slate-900 min-h-screen flex flex-col">
@@ -46,8 +62,16 @@ export default function Sidebar() {
       </nav>
 
       {/* Footer */}
-      <div className="px-5 py-4 border-t border-slate-800">
-        <span className="text-slate-600 text-xs">V1 · Rule-based</span>
+      <div className="px-5 py-4 border-t border-slate-800 space-y-3">
+        <button
+          type="button"
+          onClick={logout}
+          disabled={loggingOut}
+          className="w-full text-left text-xs text-slate-400 hover:text-white disabled:opacity-50 transition-colors"
+        >
+          {loggingOut ? 'Logging out...' : 'Logout'}
+        </button>
+        <span className="block text-slate-600 text-xs">V1 · Rule-based</span>
       </div>
     </aside>
   );

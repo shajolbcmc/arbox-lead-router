@@ -7,6 +7,7 @@ import Link from 'next/link';
 import StatusBadge from '@/components/ui/StatusBadge';
 import Button from '@/components/ui/Button';
 import ToastContainer, { useToast } from '@/components/ui/ToastContainer';
+import LeadImportExport from '@/components/leads/LeadImportExport';
 
 interface Lead {
   id: string;
@@ -105,12 +106,15 @@ function LeadsContent() {
           <h1 className="text-2xl font-bold text-slate-900">Leads</h1>
           <p className="text-slate-500 text-sm mt-0.5">{total.toLocaleString()} total</p>
         </div>
-        <Link
-          href="/leads/new"
-          className="text-sm bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors font-medium"
-        >
-          + New Lead
-        </Link>
+        <div className="flex flex-col items-end gap-3 sm:flex-row sm:items-center">
+          <LeadImportExport onImported={fetchLeads} addToast={addToast} />
+          <Link
+            href="/leads/new"
+            className="text-sm bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors font-medium"
+          >
+            + New Lead
+          </Link>
+        </div>
       </div>
 
       {/* Filters */}
