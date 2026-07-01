@@ -14,3 +14,32 @@ body {
 * {
   box-sizing: border-box;
 }
+
+
+html[dir="rtl"] body {
+  direction: rtl;
+}
+
+html[dir="ltr"] body {
+  direction: ltr;
+}
+
+html[dir="rtl"] input,
+html[dir="rtl"] textarea,
+html[dir="rtl"] select {
+  text-align: right;
+}
+
+html[dir="rtl"] input[type="email"],
+html[dir="rtl"] input[type="url"],
+html[dir="rtl"] input[type="password"],
+html[dir="rtl"] code,
+html[dir="rtl"] pre,
+html[dir="rtl"] .font-mono {
+  direction: ltr;
+  text-align: left;
+}
+
+html[dir="rtl"] table .text-left {
+  text-align: right;
+}

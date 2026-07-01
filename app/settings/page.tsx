@@ -1,23 +1,20 @@
 // app/settings/page.tsx
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import SettingsCard from '@/components/ui/SettingsCard';
 import FormInput from '@/components/ui/FormInput';
 import Select from '@/components/ui/Select';
 import TextArea from '@/components/ui/TextArea';
 import Button from '@/components/ui/Button';
 import ToastContainer, { useToast } from '@/components/ui/ToastContainer';
+import { useI18n } from '@/lib/i18n/useI18n';
+import { isLanguage, type Language } from '@/lib/i18n/translations';
 
 const MASK = '••••••••';
 
-const AUTH_TYPES = [
-  { value: 'bearer',  label: 'Bearer Token (Authorization: Bearer <token>)' },
-  { value: 'api-key', label: 'API Key Header (e.g. x-api-key)' },
-  { value: 'custom',  label: 'Custom Header Name' },
-];
-
 const defaultSettings = {
+  appLanguage: 'en' as Language,
   arboxBaseUrl: '',
   arboxApiKey: '',
   arboxAuthType: 'bearer',
@@ -39,24 +36,49 @@ type Settings = typeof defaultSettings;
 
 export default function SettingsPage() {
   const { toasts, addToast, removeToast } = useToast();
+  const { t, language, setLanguage } = useI18n();
   const [settings, setSettings] = useState<Settings>(defaultSettings);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testingArbox, setTestingArbox] = useState(false);
   const [testingSheets, setTestingSheets] = useState(false);
 
+  const AUTH_TYPES = useMemo(() => [
+    { value: 'bearer',  label: t('bearerToken') },
+    { value: 'api-key', label: t('apiKeyHeader') },
+    { value: 'custom',  label: t('customHeaderName') },
+  ], [t]);
+
+  const LANGUAGE_OPTIONS = useMemo(() => [
+    { value: 'en', label: t('english') },
+    { value: 'he', label: t('hebrew') },
+  ], [t]);
+
   useEffect(() => {
     fetch('/api/settings')
       .then(r => r.json())
       .then(d => {
-        if (d.data) setSettings({ ...defaultSettings, ...d.data });
+        if (d.data) {
+          const next = { ...defaultSettings, ...d.data } as Settings;
+          if (!isLanguage(next.appLanguage)) next.appLanguage = 'en';
+          setSettings(next);
+          setLanguage(next.appLanguage);
+        } else {
+          setSettings(s => ({ ...s, appLanguage: language }));
+        }
         setLoading(false);
       })
       .catch(() => setLoading(false));
   }, []);
 
   const set = (key: keyof Settings) => (val: string) =>
-    setSettings(s => ({ ...s, [key]: val }));
+    setSettings(s => ({ ...s, [key]: key === 'appLanguage' && !isLanguage(val) ? 'en' : val } as Settings));
+
+  const handleLanguageChange = (val: string) => {
+    const nextLanguage = isLanguage(val) ? val : 'en';
+    setLanguage(nextLanguage);
+    setSettings(s => ({ ...s, appLanguage: nextLanguage }));
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -68,13 +90,18 @@ export default function SettingsPage() {
       });
       const data = await res.json();
       if (data.success) {
-        if (data.data) setSettings({ ...defaultSettings, ...data.data });
-        addToast('Settings saved successfully.', 'success');
+        if (data.data) {
+          const next = { ...defaultSettings, ...data.data } as Settings;
+          if (!isLanguage(next.appLanguage)) next.appLanguage = language;
+          setSettings(next);
+          setLanguage(next.appLanguage);
+        }
+        addToast(t('settingsSaved'), 'success');
       } else {
-        addToast(data.error || 'Failed to save settings.', 'error');
+        addToast(data.error || t('failedToSaveSettings'), 'error');
       }
     } catch {
-      addToast('Network error saving settings.', 'error');
+      addToast(t('networkErrorSavingSettings'), 'error');
     } finally {
       setSaving(false);
     }
@@ -87,7 +114,7 @@ export default function SettingsPage() {
       const data = await res.json();
       addToast(data.message, data.success ? 'success' : 'error');
     } catch {
-      addToast('Test request failed.', 'error');
+      addToast(t('testRequestFailed'), 'error');
     } finally {
       setTestingArbox(false);
     }
@@ -100,42 +127,57 @@ export default function SettingsPage() {
       const data = await res.json();
       addToast(data.message, data.success ? 'success' : 'warning');
     } catch {
-      addToast('Test request failed.', 'error');
+      addToast(t('testRequestFailed'), 'error');
     } finally {
       setTestingSheets(false);
     }
   };
 
-  if (loading) return <div className="p-8 text-slate-400 text-sm">Loading settings...</div>;
+  if (loading) return <div className="p-8 text-slate-400 text-sm">{t('loadingSettings')}</div>;
 
   return (
     <div className="p-8 max-w-3xl">
       <ToastContainer toasts={toasts} removeToast={removeToast} />
 
       <div className="mb-8">
-        <h1 className="text-2xl font-bold text-slate-900">Settings</h1>
+        <h1 className="text-2xl font-bold text-slate-900">{t('settings')}</h1>
         <p className="text-slate-500 text-sm mt-0.5">
-          Configure API credentials, routing, branches, and security. All secrets are stored server-side only.
+          {t('settingsDescription')}
         </p>
       </div>
 
       <div className="space-y-6">
 
+        {/* ── Language ── */}
+        <SettingsCard
+          title={t('languageSettings')}
+          description={t('languageSettingsDescription')}
+        >
+          <Select
+            label={t('appLanguage')}
+            name="appLanguage"
+            value={settings.appLanguage}
+            onChange={handleLanguageChange}
+            options={LANGUAGE_OPTIONS}
+            hint={t('appLanguageHint')}
+          />
+        </SettingsCard>
+
         {/* ── Arbox API ── */}
         <SettingsCard
-          title="Arbox API"
-          description="Connection settings for the Arbox CRM API. Fill these once you have the API documentation."
+          title={t('arboxApi')}
+          description={t('arboxApiDescription')}
         >
           <FormInput
-            label="API Base URL"
+            label={t('apiBaseUrl')}
             name="arboxBaseUrl"
             value={settings.arboxBaseUrl}
             onChange={set('arboxBaseUrl')}
             placeholder="https://api.arbox.me/v2"
-            hint="Base URL without trailing slash."
+            hint={t('apiBaseUrlHint')}
           />
           <Select
-            label="Auth Type"
+            label={t('authType')}
             name="arboxAuthType"
             value={settings.arboxAuthType}
             onChange={set('arboxAuthType')}
@@ -143,135 +185,135 @@ export default function SettingsPage() {
           />
           {(settings.arboxAuthType === 'api-key' || settings.arboxAuthType === 'custom') && (
             <FormInput
-              label="Header Name"
+              label={t('headerName')}
               name="arboxHeaderName"
               value={settings.arboxHeaderName}
               onChange={set('arboxHeaderName')}
               placeholder="x-api-key"
-              hint="The HTTP header name to send the API key in."
+              hint={t('headerNameHint')}
             />
           )}
           <FormInput
-            label="API Key / Token"
+            label={t('apiKeyToken')}
             name="arboxApiKey"
             value={settings.arboxApiKey}
             onChange={set('arboxApiKey')}
-            placeholder={settings.arboxApiKey === MASK ? MASK : 'Enter API key or token'}
+            placeholder={settings.arboxApiKey === MASK ? MASK : t('apiKeyPlaceholder')}
             masked
-            hint="Masked after saving. Leave unchanged to keep current value."
+            hint={t('apiKeyHint')}
           />
           <FormInput
-            label="Lead Create Endpoint"
+            label={t('leadCreateEndpoint')}
             name="arboxEndpoint"
             value={settings.arboxEndpoint}
             onChange={set('arboxEndpoint')}
             placeholder="/leads"
-            hint="Path appended to base URL when creating a lead. e.g. /leads or /prospects"
+            hint={t('leadCreateEndpointHint')}
           />
           <div className="pt-1">
             <Button variant="secondary" size="sm" onClick={testArbox} loading={testingArbox}>
-              Test Connection
+              {t('testConnection')}
             </Button>
             <p className="mt-2 text-xs text-amber-600">
-              ⚠ TODO: Confirm exact Arbox field names (branch_id, phone, email, etc.) once API docs are received.
+              {t('arboxTodo')}
             </p>
           </div>
         </SettingsCard>
 
         {/* ── Facebook ── */}
         <SettingsCard
-          title="Facebook Lead Ads"
-          description="Webhook settings for receiving leads from Meta Lead Ads."
+          title={t('facebookLeadAds')}
+          description={t('facebookLeadAdsDescription')}
         >
           <div className="bg-slate-50 rounded-lg px-4 py-3 text-xs text-slate-600 font-mono border border-slate-200">
-            Webhook URL: <strong>{typeof window !== 'undefined' ? window.location.origin : 'https://yourdomain.com'}/api/webhooks/facebook</strong>
+            {t('webhookUrl')}: <strong>{typeof window !== 'undefined' ? window.location.origin : 'https://yourdomain.com'}/api/webhooks/facebook</strong>
           </div>
           <FormInput
-            label="Verify Token"
+            label={t('verifyToken')}
             name="facebookVerifyToken"
             value={settings.facebookVerifyToken}
             onChange={set('facebookVerifyToken')}
             placeholder="arbox_verify_2025"
-            hint="Must match the verify token you enter in Meta for Developers → Webhooks."
+            hint={t('verifyTokenHint')}
           />
           <FormInput
-            label="App Secret"
+            label={t('appSecret')}
             name="facebookAppSecret"
             value={settings.facebookAppSecret}
             onChange={set('facebookAppSecret')}
-            placeholder={settings.facebookAppSecret === MASK ? MASK : 'Enter Facebook App Secret'}
+            placeholder={settings.facebookAppSecret === MASK ? MASK : t('facebookAppSecretPlaceholder')}
             masked
-            hint="Used to verify X-Hub-Signature-256 on incoming webhooks. Optional but recommended."
+            hint={t('appSecretHint')}
           />
           <FormInput
-            label="Page ID"
+            label={t('pageId')}
             name="facebookPageId"
             value={settings.facebookPageId}
             onChange={set('facebookPageId')}
             placeholder="123456789012345"
           />
           <FormInput
-            label="Form IDs (comma-separated)"
+            label={t('formIdsComma')}
             name="facebookFormIds"
             value={settings.facebookFormIds}
             onChange={set('facebookFormIds')}
             placeholder="111111111,222222222"
-            hint="Optional. If set, only these form IDs will be processed."
+            hint={t('formIdsHint')}
           />
         </SettingsCard>
 
         {/* ── Google Sheets ── */}
         <SettingsCard
-          title="Google Sheets Logging"
-          description="Optional audit log. Lead processing continues even if Sheets logging fails."
+          title={t('googleSheetsLogging')}
+          description={t('googleSheetsDescription')}
         >
           <Select
-            label="Enable Google Sheets Logging"
+            label={t('enableGoogleSheets')}
             name="googleSheetsEnabled"
             value={settings.googleSheetsEnabled}
             onChange={set('googleSheetsEnabled')}
-            options={[{ value: 'false', label: 'Disabled' }, { value: 'true', label: 'Enabled' }]}
+            options={[{ value: 'false', label: t('disabled') }, { value: 'true', label: t('enabled') }]}
           />
           {settings.googleSheetsEnabled === 'true' && (
             <>
               <FormInput
-                label="Spreadsheet ID"
+                label={t('spreadsheetId')}
                 name="googleSheetsId"
                 value={settings.googleSheetsId}
                 onChange={set('googleSheetsId')}
                 placeholder="1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgVE2upms"
-                hint="From the URL: docs.google.com/spreadsheets/d/[ID]/edit"
+                hint={t('spreadsheetIdHint')}
               />
               <FormInput
-                label="Sheet / Tab Name"
+                label={t('sheetTabName')}
                 name="googleSheetsName"
                 value={settings.googleSheetsName}
                 onChange={set('googleSheetsName')}
                 placeholder="Leads"
               />
               <FormInput
-                label="Service Account Email"
+                label={t('serviceAccountEmail')}
                 name="googleServiceEmail"
                 value={settings.googleServiceEmail}
                 onChange={set('googleServiceEmail')}
                 placeholder="lead-router@your-project.iam.gserviceaccount.com"
-                hint="Share the spreadsheet with this email (Editor access)."
+                hint={t('serviceAccountEmailHint')}
               />
               <TextArea
-                label="Service Account Private Key"
+                label={t('serviceAccountPrivateKey')}
                 name="googlePrivateKey"
                 value={settings.googlePrivateKey === MASK ? '' : settings.googlePrivateKey}
                 onChange={set('googlePrivateKey')}
                 placeholder={'-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----'}
-                hint="Paste the private_key value from your service account JSON file."
+                hint={t('privateKeyHint')}
                 rows={5}
               />
               <div className="pt-1">
                 <Button variant="secondary" size="sm" onClick={testSheets} loading={testingSheets}>
-                  Test Sheets Connection
+                  {t('testSheetsConnection')}
                 </Button>
                 <p className="mt-2 text-xs text-amber-600">
-                  ⚠ TODO: Uncomment the Google Sheets client in lib/modules/sheets-logger.ts once credentials are confirmed.
+                  {t('sheetsTodo')}
                 </p>
               </div>
             </>
@@ -280,26 +322,25 @@ export default function SettingsPage() {
 
         {/* ── Security ── */}
         <SettingsCard
-          title="Security"
-          description="Webhook authentication for website form submissions."
+          title={t('security')}
+          description={t('securityDescription')}
         >
           <FormInput
-            label="Website Webhook Secret"
+            label={t('websiteWebhookSecret')}
             name="webhookSecret"
             value={settings.webhookSecret}
             onChange={set('webhookSecret')}
-            placeholder={settings.webhookSecret === MASK ? MASK : 'Enter a strong random secret'}
+            placeholder={settings.webhookSecret === MASK ? MASK : t('webhookSecretPlaceholder')}
             masked
-            hint="Send this as the x-webhook-secret header when POSTing leads from your website."
+            hint={t('webhookSecretHint')}
           />
           <div className="bg-slate-50 rounded-lg px-4 py-3 text-xs text-slate-600 border border-slate-200">
-            <p className="font-semibold mb-1">Website Webhook Endpoint:</p>
+            <p className="font-semibold mb-1">{t('websiteWebhookEndpoint')}</p>
             <code className="font-mono">{typeof window !== 'undefined' ? window.location.origin : 'https://yourdomain.com'}/api/webhooks/website</code>
-            <p className="mt-2">POST JSON with header: <code className="font-mono">x-webhook-secret: &lt;your-secret&gt;</code></p>
+            <p className="mt-2">{t('postJsonHeader')} <code className="font-mono">x-webhook-secret: &lt;your-secret&gt;</code></p>
           </div>
           <p className="text-xs text-slate-400">
-            TODO: Add encryption-at-rest for secrets stored in the database (AES-256-GCM recommended).
-            TODO: Implement admin password protection for this settings page.
+            {t('securityTodo')}
           </p>
         </SettingsCard>
 
@@ -310,25 +351,25 @@ export default function SettingsPage() {
             className="block bg-white border border-slate-200 rounded-xl px-5 py-4 hover:border-indigo-300 hover:bg-indigo-50 transition-colors"
           >
             <div className="text-lg mb-1">🏢</div>
-            <div className="font-semibold text-slate-900 text-sm">Branch Manager</div>
-            <div className="text-xs text-slate-500 mt-0.5">Add, edit, and toggle Arbox branches</div>
+            <div className="font-semibold text-slate-900 text-sm">{t('branchManager')}</div>
+            <div className="text-xs text-slate-500 mt-0.5">{t('branchManagerDescription')}</div>
           </a>
           <a
             href="/settings/routing"
             className="block bg-white border border-slate-200 rounded-xl px-5 py-4 hover:border-indigo-300 hover:bg-indigo-50 transition-colors"
           >
             <div className="text-lg mb-1">🔀</div>
-            <div className="font-semibold text-slate-900 text-sm">Routing Rules</div>
-            <div className="text-xs text-slate-500 mt-0.5">Configure which leads go to which branch</div>
+            <div className="font-semibold text-slate-900 text-sm">{t('routingRules')}</div>
+            <div className="text-xs text-slate-500 mt-0.5">{t('routingRulesDescription')}</div>
           </a>
         </div>
 
         {/* Save button */}
         <div className="flex items-center gap-3 pt-2 pb-8">
           <Button onClick={handleSave} loading={saving} size="lg">
-            Save All Settings
+            {t('saveAllSettings')}
           </Button>
-          <span className="text-xs text-slate-400">Changes take effect immediately.</span>
+          <span className="text-xs text-slate-400">{t('changesTakeEffect')}</span>
         </div>
       </div>
     </div>

@@ -10,6 +10,7 @@ const SECRET_KEYS: (keyof AppSettings)[] = [
 export const MASK = '••••••••';
 
 const DEFAULTS: AppSettings = {
+  appLanguage: 'en',
   arboxBaseUrl: '', arboxApiKey: '', arboxAuthType: 'bearer',
   arboxHeaderName: 'Authorization', arboxEndpoint: '/leads',
   facebookVerifyToken: '', facebookAppSecret: '', facebookPageId: '', facebookFormIds: '',
@@ -21,9 +22,16 @@ export async function getSettings(): Promise<AppSettings> {
   const rows = await prisma.appSetting.findMany();
   const map: Record<string, string> = {};
   for (const row of rows) map[row.key] = row.value;
-  const result = { ...DEFAULTS };
+  const result: AppSettings = { ...DEFAULTS };
   for (const key of Object.keys(DEFAULTS) as (keyof AppSettings)[]) {
-    if (map[key] !== undefined) result[key] = map[key];
+    const value = map[key];
+    if (value === undefined) continue;
+
+    if (key === 'appLanguage') {
+      result.appLanguage = value === 'he' ? 'he' : 'en';
+    } else {
+      (result as Record<string, string>)[key] = value;
+    }
   }
   return result;
 }

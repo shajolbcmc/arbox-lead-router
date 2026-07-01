@@ -7,6 +7,7 @@ import Link from 'next/link';
 import StatusBadge from '@/components/ui/StatusBadge';
 import Button from '@/components/ui/Button';
 import ToastContainer, { useToast } from '@/components/ui/ToastContainer';
+import { useI18n } from '@/lib/i18n/useI18n';
 
 interface LeadEvent {
   id: string;
@@ -43,15 +44,6 @@ interface Lead {
   events: LeadEvent[];
 }
 
-const STEP_LABELS: Record<string, string> = {
-  validate: 'Validation',
-  'duplicate-check': 'Duplicate Check',
-  routing: 'Routing',
-  'arbox-send': 'Arbox Submission',
-  'sheets-log': 'Sheets Log',
-  retry: 'Retry',
-};
-
 const EVENT_COLORS: Record<string, string> = {
   passed: 'bg-emerald-100 text-emerald-700',
   sent: 'bg-emerald-100 text-emerald-700',
@@ -70,6 +62,16 @@ export default function LeadDetailPage() {
   const [retrying, setRetrying] = useState(false);
   const [showRaw, setShowRaw] = useState(false);
   const { toasts, addToast, removeToast } = useToast();
+  const { t, formatSource, formatStatus, dateLocale } = useI18n();
+
+  const STEP_LABELS: Record<string, string> = {
+    validate: t('validation'),
+    'duplicate-check': t('duplicateCheck'),
+    routing: t('routing'),
+    'arbox-send': t('arboxSubmission'),
+    'sheets-log': t('sheetsLog'),
+    retry: t('retry'),
+  };
 
   const fetchLead = () => {
     fetch(`/api/leads/${id}`)
@@ -85,16 +87,16 @@ export default function LeadDetailPage() {
     const res = await fetch(`/api/leads/${id}/retry`, { method: 'POST' });
     const data = await res.json();
     if (data.success) {
-      addToast('Lead resent successfully.', 'success');
+      addToast(t('leadResent'), 'success');
       fetchLead();
     } else {
-      addToast(data.message || 'Retry failed.', 'error');
+      addToast(data.message || t('retryFailed'), 'error');
     }
     setRetrying(false);
   };
 
-  if (loading) return <div className="p-8 text-slate-400 text-sm">Loading lead...</div>;
-  if (!lead)   return <div className="p-8 text-red-500 text-sm">Lead not found.</div>;
+  if (loading) return <div className="p-8 text-slate-400 text-sm">{t('loadingLead')}</div>;
+  if (!lead)   return <div className="p-8 text-red-500 text-sm">{t('leadNotFound')}</div>;
 
   const parseJson = (str: string) => {
     try { return JSON.stringify(JSON.parse(str), null, 2); }
@@ -107,7 +109,7 @@ export default function LeadDetailPage() {
 
       {/* Back + header */}
       <div className="mb-6">
-        <Link href="/leads" className="text-sm text-slate-500 hover:text-slate-700">← Back to Leads</Link>
+        <Link href="/leads" className="text-sm text-slate-500 hover:text-slate-700">{t('backToLeads')}</Link>
         <div className="flex items-start justify-between mt-3">
           <div>
             <h1 className="text-2xl font-bold text-slate-900">{lead.fullName}</h1>
@@ -117,7 +119,7 @@ export default function LeadDetailPage() {
             <StatusBadge status={lead.status} size="md" />
             {lead.status === 'failed' && (
               <Button onClick={handleRetry} loading={retrying} size="sm">
-                Retry Submission
+                {t('retrySubmission')}
               </Button>
             )}
           </div>
@@ -131,20 +133,20 @@ export default function LeadDetailPage() {
           {/* Core fields */}
           <div className="bg-white rounded-xl border border-slate-200">
             <div className="px-5 py-4 border-b border-slate-100">
-              <h2 className="font-semibold text-slate-900">Lead Details</h2>
+              <h2 className="font-semibold text-slate-900">{t('leadDetails')}</h2>
             </div>
             <div className="px-5 py-4 grid grid-cols-2 gap-x-6 gap-y-3 text-sm">
               {[
-                { label: 'Full Name',    value: lead.fullName },
-                { label: 'Phone',        value: lead.phone },
-                { label: 'Email',        value: lead.email },
-                { label: 'Source',       value: lead.source },
-                { label: 'City',         value: lead.city || '—' },
-                { label: 'Campaign',     value: lead.campaignName || '—' },
-                { label: 'Form',         value: lead.formName || '—' },
-                { label: 'Selected Branch', value: lead.selectedBranch || '—' },
-                { label: 'Resolved Branch', value: lead.resolvedBranchName ? `${lead.resolvedBranchName} (${lead.resolvedBranchId})` : '—' },
-                { label: 'Message',      value: lead.message || '—' },
+                { label: t('fullName'),       value: lead.fullName },
+                { label: t('phone'),          value: lead.phone },
+                { label: t('email'),          value: lead.email },
+                { label: t('source'),         value: formatSource(lead.source) },
+                { label: t('city'),           value: lead.city || '—' },
+                { label: t('campaign'),       value: lead.campaignName || '—' },
+                { label: t('form'),           value: lead.formName || '—' },
+                { label: t('selectedBranch'), value: lead.selectedBranch || '—' },
+                { label: t('resolvedBranch'), value: lead.resolvedBranchName ? `${lead.resolvedBranchName} (${lead.resolvedBranchId})` : '—' },
+                { label: t('message'),        value: lead.message || '—' },
               ].map(f => (
                 <div key={f.label}>
                   <span className="text-xs font-medium text-slate-400 uppercase tracking-wide">{f.label}</span>
@@ -157,7 +159,7 @@ export default function LeadDetailPage() {
           {/* Error message */}
           {lead.errorMessage && (
             <div className="bg-red-50 border border-red-200 rounded-xl px-5 py-4">
-              <h3 className="text-sm font-semibold text-red-800 mb-1">Error</h3>
+              <h3 className="text-sm font-semibold text-red-800 mb-1">{t('error')}</h3>
               <p className="text-sm text-red-700">{lead.errorMessage}</p>
             </div>
           )}
@@ -166,7 +168,7 @@ export default function LeadDetailPage() {
           {lead.arboxResponse && lead.arboxResponse !== '{}' && (
             <div className="bg-white rounded-xl border border-slate-200">
               <div className="px-5 py-4 border-b border-slate-100">
-                <h2 className="font-semibold text-slate-900">Arbox Response</h2>
+                <h2 className="font-semibold text-slate-900">{t('arboxResponse')}</h2>
               </div>
               <pre className="px-5 py-4 text-xs text-slate-700 overflow-x-auto font-mono bg-slate-50 rounded-b-xl">
                 {parseJson(lead.arboxResponse)}
@@ -177,12 +179,12 @@ export default function LeadDetailPage() {
           {/* Raw payload */}
           <div className="bg-white rounded-xl border border-slate-200">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <h2 className="font-semibold text-slate-900">Raw Payload</h2>
+              <h2 className="font-semibold text-slate-900">{t('rawPayload')}</h2>
               <button
                 onClick={() => setShowRaw(r => !r)}
                 className="text-xs text-slate-500 hover:text-slate-700 border border-slate-200 px-2 py-1 rounded"
               >
-                {showRaw ? 'Hide' : 'Show'}
+                {showRaw ? t('hide') : t('show')}
               </button>
             </div>
             {showRaw && (
@@ -197,14 +199,14 @@ export default function LeadDetailPage() {
         <div>
           <div className="bg-white rounded-xl border border-slate-200">
             <div className="px-5 py-4 border-b border-slate-100">
-              <h2 className="font-semibold text-slate-900">Processing Timeline</h2>
+              <h2 className="font-semibold text-slate-900">{t('processingTimeline')}</h2>
             </div>
             <div className="px-5 py-4">
               {lead.events.length === 0 ? (
-                <p className="text-sm text-slate-400">No events logged.</p>
+                <p className="text-sm text-slate-400">{t('noEventsLogged')}</p>
               ) : (
                 <ol className="relative border-l border-slate-200 space-y-4 ml-2">
-                  {lead.events.map((ev, i) => (
+                  {lead.events.map(ev => (
                     <li key={ev.id} className="ml-4">
                       <div className="absolute -left-1.5 w-3 h-3 rounded-full border-2 border-white bg-slate-300 mt-1.5" />
                       <div className="flex items-center gap-2 mb-0.5">
@@ -212,12 +214,12 @@ export default function LeadDetailPage() {
                           {STEP_LABELS[ev.step] ?? ev.step}
                         </span>
                         <span className={`text-xs px-1.5 py-0.5 rounded font-medium ${EVENT_COLORS[ev.status] ?? 'bg-slate-100 text-slate-600'}`}>
-                          {ev.status}
+                          {formatStatus(ev.status)}
                         </span>
                       </div>
                       <p className="text-xs text-slate-600">{ev.message}</p>
                       <p className="text-xs text-slate-400 mt-0.5">
-                        {new Date(ev.createdAt).toLocaleTimeString()}
+                        {new Date(ev.createdAt).toLocaleTimeString(dateLocale)}
                       </p>
                     </li>
                   ))}
@@ -229,8 +231,8 @@ export default function LeadDetailPage() {
           {/* Meta */}
           <div className="mt-4 bg-white rounded-xl border border-slate-200 px-5 py-4 text-xs text-slate-500 space-y-1">
             <div>ID: <code className="font-mono text-slate-700">{lead.id}</code></div>
-            <div>Created: {new Date(lead.createdAt).toLocaleString()}</div>
-            <div>Updated: {new Date(lead.updatedAt).toLocaleString()}</div>
+            <div>{t('created')}: {new Date(lead.createdAt).toLocaleString(dateLocale)}</div>
+            <div>{t('updated')}: {new Date(lead.updatedAt).toLocaleString(dateLocale)}</div>
           </div>
         </div>
       </div>

@@ -2,40 +2,27 @@
 'use client';
 
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { usePathname } from 'next/navigation';
+import { useI18n } from '@/lib/i18n/useI18n';
+import type { TranslationKey } from '@/lib/i18n/translations';
 
-const NAV = [
-  { href: '/',           label: 'Dashboard',  icon: '◈' },
-  { href: '/leads',      label: 'Leads',      icon: '◎' },
-  { href: '/leads/new',  label: 'New Lead',   icon: '＋' },
-  { href: '/settings',   label: 'Settings',   icon: '⚙' },
+const NAV: Array<{ href: string; labelKey: TranslationKey; icon: string }> = [
+  { href: '/',           labelKey: 'dashboard', icon: '◈' },
+  { href: '/leads',      labelKey: 'leads',     icon: '◎' },
+  { href: '/leads/new',  labelKey: 'newLead',   icon: '＋' },
+  { href: '/settings',   labelKey: 'settings',  icon: '⚙' },
 ];
 
 export default function Sidebar() {
   const path = usePathname();
-  const router = useRouter();
-  const [loggingOut, setLoggingOut] = useState(false);
-
-  if (path.startsWith('/login')) return null;
-
-  const logout = async () => {
-    setLoggingOut(true);
-    try {
-      await fetch('/api/auth/logout', { method: 'POST' });
-      router.replace('/login');
-      router.refresh();
-    } finally {
-      setLoggingOut(false);
-    }
-  };
+  const { t } = useI18n();
 
   return (
     <aside className="w-56 shrink-0 bg-slate-900 min-h-screen flex flex-col">
       {/* Logo */}
       <div className="px-5 py-5 border-b border-slate-800">
-        <span className="text-white font-bold text-base tracking-tight">Arbox Leads</span>
-        <span className="block text-slate-400 text-xs mt-0.5">Lead Router</span>
+        <span className="text-white font-bold text-base tracking-tight">{t('appName')}</span>
+        <span className="block text-slate-400 text-xs mt-0.5">{t('appSubtitle')}</span>
       </div>
 
       {/* Nav */}
@@ -55,23 +42,15 @@ export default function Sidebar() {
                 }`}
             >
               <span className="text-base">{item.icon}</span>
-              {item.label}
+              {t(item.labelKey)}
             </Link>
           );
         })}
       </nav>
 
       {/* Footer */}
-      <div className="px-5 py-4 border-t border-slate-800 space-y-3">
-        <button
-          type="button"
-          onClick={logout}
-          disabled={loggingOut}
-          className="w-full text-left text-xs text-slate-400 hover:text-white disabled:opacity-50 transition-colors"
-        >
-          {loggingOut ? 'Logging out...' : 'Logout'}
-        </button>
-        <span className="block text-slate-600 text-xs">V1 · Rule-based</span>
+      <div className="px-5 py-4 border-t border-slate-800">
+        <span className="text-slate-600 text-xs">{t('versionLabel')}</span>
       </div>
     </aside>
   );

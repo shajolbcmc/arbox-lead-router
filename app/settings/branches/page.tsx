@@ -6,6 +6,7 @@ import Link from 'next/link';
 import Button from '@/components/ui/Button';
 import FormInput from '@/components/ui/FormInput';
 import ToastContainer, { useToast } from '@/components/ui/ToastContainer';
+import { useI18n } from '@/lib/i18n/useI18n';
 
 interface Branch {
   id: string;
@@ -19,6 +20,7 @@ const EMPTY = { name: '', arboxBranchId: '', isActive: true };
 
 export default function BranchesPage() {
   const { toasts, addToast, removeToast } = useToast();
+  const { t, dateLocale } = useI18n();
   const [branches, setBranches] = useState<Branch[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -54,7 +56,7 @@ export default function BranchesPage() {
 
   const handleSave = async () => {
     if (!form.name || !form.arboxBranchId) {
-      addToast('Branch name and Arbox Branch ID are required.', 'error');
+      addToast(t('branchNameAndIdRequired'), 'error');
       return;
     }
     setSaving(true);
@@ -68,33 +70,33 @@ export default function BranchesPage() {
       });
       const data = await res.json();
       if (data.success) {
-        addToast(editing ? 'Branch updated.' : 'Branch added.', 'success');
+        addToast(editing ? t('branchUpdated') : t('branchAdded'), 'success');
         setShowForm(false);
         fetchBranches();
       } else {
-        addToast(data.error || 'Failed to save branch.', 'error');
+        addToast(data.error || t('failedToSaveBranch'), 'error');
       }
     } catch {
-      addToast('Network error.', 'error');
+      addToast(t('networkError'), 'error');
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async (id: string, name: string) => {
-    if (!confirm(`Delete branch "${name}"? This may break existing routing rules.`)) return;
+    if (!confirm(t('deleteBranchConfirm', { name }))) return;
     setDeleting(id);
     try {
       const res = await fetch(`/api/branches/${id}`, { method: 'DELETE' });
       const data = await res.json();
       if (data.success) {
-        addToast('Branch deleted.', 'info');
+        addToast(t('branchDeleted'), 'info');
         fetchBranches();
       } else {
-        addToast(data.error || 'Failed to delete.', 'error');
+        addToast(data.error || t('failedToDelete'), 'error');
       }
     } catch {
-      addToast('Network error.', 'error');
+      addToast(t('networkError'), 'error');
     } finally {
       setDeleting(null);
     }
@@ -114,13 +116,13 @@ export default function BranchesPage() {
       <ToastContainer toasts={toasts} removeToast={removeToast} />
 
       <div className="mb-6">
-        <Link href="/settings" className="text-sm text-slate-500 hover:text-slate-700">← Back to Settings</Link>
+        <Link href="/settings" className="text-sm text-slate-500 hover:text-slate-700">{t('backToSettings')}</Link>
         <div className="flex items-center justify-between mt-3">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">Branch Manager</h1>
-            <p className="text-slate-500 text-sm mt-0.5">Manage Arbox branches used for lead routing.</p>
+            <h1 className="text-2xl font-bold text-slate-900">{t('branchManager')}</h1>
+            <p className="text-slate-500 text-sm mt-0.5">{t('manageBranchesDescription')}</p>
           </div>
-          <Button onClick={openAdd} size="sm">+ Add Branch</Button>
+          <Button onClick={openAdd} size="sm">{t('addBranch')}</Button>
         </div>
       </div>
 
@@ -128,13 +130,13 @@ export default function BranchesPage() {
       {showForm && (
         <div className="bg-white border border-indigo-200 rounded-xl mb-5">
           <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-            <h2 className="font-semibold text-slate-900">{editing ? 'Edit Branch' : 'Add Branch'}</h2>
+            <h2 className="font-semibold text-slate-900">{editing ? t('editBranch') : t('addBranch')}</h2>
             <button onClick={() => setShowForm(false)} className="text-slate-400 hover:text-slate-600 text-lg leading-none">✕</button>
           </div>
           <div className="px-5 py-4 space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <FormInput
-                label="Branch Name"
+                label={t('branchName')}
                 name="name"
                 value={form.name}
                 onChange={set('name')}
@@ -142,12 +144,12 @@ export default function BranchesPage() {
                 required
               />
               <FormInput
-                label="Arbox Branch / Account ID"
+                label={t('arboxBranchAccountId')}
                 name="arboxBranchId"
                 value={form.arboxBranchId}
                 onChange={set('arboxBranchId')}
                 placeholder="1042"
-                hint="The ID used in the Arbox API"
+                hint={t('arboxBranchIdHint')}
                 required
               />
             </div>
@@ -159,14 +161,14 @@ export default function BranchesPage() {
                 onChange={e => setForm(f => ({ ...f, isActive: e.target.checked }))}
                 className="w-4 h-4 accent-indigo-600"
               />
-              <label htmlFor="isActive" className="text-sm text-slate-700">Active</label>
+              <label htmlFor="isActive" className="text-sm text-slate-700">{t('active')}</label>
             </div>
             <div className="flex gap-3 pt-1">
               <Button onClick={handleSave} loading={saving} size="sm">
-                {editing ? 'Update Branch' : 'Add Branch'}
+                {editing ? t('updateBranch') : t('addBranch')}
               </Button>
               <Button variant="secondary" size="sm" onClick={() => setShowForm(false)} disabled={saving}>
-                Cancel
+                {t('cancel')}
               </Button>
             </div>
           </div>
@@ -176,17 +178,17 @@ export default function BranchesPage() {
       {/* Branch list */}
       <div className="bg-white rounded-xl border border-slate-200">
         {loading ? (
-          <div className="py-12 text-center text-slate-400 text-sm">Loading branches...</div>
+          <div className="py-12 text-center text-slate-400 text-sm">{t('loadingBranches')}</div>
         ) : branches.length === 0 ? (
           <div className="py-12 text-center">
-            <p className="text-slate-400 text-sm mb-3">No branches configured yet.</p>
-            <Button onClick={openAdd} size="sm">Add your first branch</Button>
+            <p className="text-slate-400 text-sm mb-3">{t('noBranchesConfigured')}</p>
+            <Button onClick={openAdd} size="sm">{t('addFirstBranch')}</Button>
           </div>
         ) : (
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-slate-100">
-                {['Branch Name', 'Arbox ID', 'Status', 'Created', 'Actions'].map(h => (
+                {[t('branchName'), t('arboxId'), t('status'), t('created'), t('actions')].map(h => (
                   <th key={h} className="text-left px-5 py-3 text-xs font-medium text-slate-500 uppercase tracking-wide">
                     {h}
                   </th>
@@ -207,11 +209,11 @@ export default function BranchesPage() {
                           : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
-                      {b.isActive ? 'Active' : 'Inactive'}
+                      {b.isActive ? t('active') : t('inactive')}
                     </button>
                   </td>
                   <td className="px-5 py-3 text-slate-400 text-xs">
-                    {new Date(b.createdAt).toLocaleDateString()}
+                    {new Date(b.createdAt).toLocaleDateString(dateLocale)}
                   </td>
                   <td className="px-5 py-3">
                     <div className="flex items-center gap-2">
@@ -219,14 +221,14 @@ export default function BranchesPage() {
                         onClick={() => openEdit(b)}
                         className="text-xs text-indigo-600 hover:text-indigo-700 border border-indigo-200 px-2 py-1 rounded"
                       >
-                        Edit
+                        {t('edit')}
                       </button>
                       <button
                         onClick={() => handleDelete(b.id, b.name)}
                         disabled={deleting === b.id}
                         className="text-xs text-red-500 hover:text-red-700 border border-red-200 px-2 py-1 rounded disabled:opacity-50"
                       >
-                        {deleting === b.id ? '...' : 'Delete'}
+                        {deleting === b.id ? '...' : t('delete')}
                       </button>
                     </div>
                   </td>

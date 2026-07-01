@@ -99,6 +99,7 @@ export interface RoutingRuleConfig {
 
 // Settings types
 export interface AppSettings {
+  appLanguage: 'en' | 'he';
   arboxBaseUrl: string;
   arboxApiKey: string;
   arboxAuthType: string;
