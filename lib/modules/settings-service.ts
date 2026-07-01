@@ -18,21 +18,31 @@ const DEFAULTS: AppSettings = {
   googleServiceEmail: '', googlePrivateKey: '', webhookSecret: '',
 };
 
+type StringSettingKey = Exclude<keyof AppSettings, 'appLanguage'>;
+
+const STRING_SETTING_KEYS = Object.keys(DEFAULTS).filter(
+  (key): key is StringSettingKey => key !== 'appLanguage'
+);
+
 export async function getSettings(): Promise<AppSettings> {
   const rows = await prisma.appSetting.findMany();
-  const map: Record<string, string> = {};
-  for (const row of rows) map[row.key] = row.value;
-  const result: AppSettings = { ...DEFAULTS };
-  for (const key of Object.keys(DEFAULTS) as (keyof AppSettings)[]) {
-    const value = map[key];
-    if (value === undefined) continue;
+  const map: Partial<Record<keyof AppSettings, string>> = {};
 
-    if (key === 'appLanguage') {
-      result.appLanguage = value === 'he' ? 'he' : 'en';
-    } else {
-      (result as Record<string, string>)[key] = value;
-    }
+  for (const row of rows) {
+    map[row.key as keyof AppSettings] = row.value;
   }
+
+  const result: AppSettings = { ...DEFAULTS };
+
+  if (map.appLanguage !== undefined) {
+    result.appLanguage = map.appLanguage === 'he' ? 'he' : 'en';
+  }
+
+  for (const key of STRING_SETTING_KEYS) {
+    const value = map[key];
+    if (value !== undefined) result[key] = value;
+  }
+
   return result;
 }
 
@@ -56,10 +66,16 @@ export async function saveSettings(updates: Partial<AppSettings>): Promise<void>
 
 export async function getPublicSettings(): Promise<Record<string, string>> {
   const settings = await getSettings();
-  const result: Record<string, string> = { ...settings };
+  const result: Record<string, string> = {};
+
+  for (const [key, value] of Object.entries(settings)) {
+    result[key] = String(value ?? '');
+  }
+
   for (const key of SECRET_KEYS) {
     if (result[key]) result[key] = MASK;
   }
+
   return result;
 }
 
