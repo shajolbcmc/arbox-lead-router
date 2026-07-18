@@ -42,34 +42,53 @@ export interface RoutingResult {
 }
 
 // Arbox API types
-// TODO: Fill these from real Arbox API documentation when available
+// Based on Arbox Public API v3 CreateLeadRequest.
 
 export interface ArboxCreateLeadPayload {
-  // TODO: Confirm exact field names with Arbox API docs
-  first_name: string;        // UNKNOWN - might be: firstName, fname
-  last_name: string;         // UNKNOWN - might be: lastName, lname
-  phone: string;             // UNKNOWN - might be: phone_number, mobile
-  email: string;             // UNKNOWN - might be: email_address
-  branch_id: string;         // UNKNOWN - might be: location_id, account_id, club_id
-  source?: string;           // UNKNOWN - optional, may not exist in Arbox
-  campaign?: string;         // UNKNOWN - optional, may not exist in Arbox
-  notes?: string;            // UNKNOWN - optional free text
-  // TODO: Add additional Arbox-specific fields here after receiving API docs
+  first_name: string;
+  last_name?: string;
+  email?: string;
+  phone: string;
+  location_id: number;
+  source_id?: number;
+  status_id?: number;
+  campaign?: string;
+  assignee_id?: number;
+  comment?: string;
+  city?: string;
+  allow_sms?: 'yes' | 'no';
+  allow_email?: 'yes' | 'no';
+  customFields?: Array<Record<string, string>>;
 }
 
-export interface ArboxSuccessResponse {
-  // TODO: Confirm exact response shape from Arbox API docs
-  id?: string | number;      // UNKNOWN - lead/prospect ID
-  status?: string;           // UNKNOWN - might be: "created", "ok", "success"
-  message?: string;          // UNKNOWN - optional confirmation
+export interface ArboxWrappedResponse<T = unknown> {
+  statusCode?: number;
+  data?: T;
+  extra?: unknown;
+  message?: string;
   [key: string]: unknown;
 }
 
+export interface ArboxLeadResource {
+  user_id?: number | string;
+  lead_id?: number | string;
+  id?: number | string;
+  first_name?: string;
+  last_name?: string;
+  email?: string;
+  phone?: string;
+  location_id?: number;
+  [key: string]: unknown;
+}
+
+export type ArboxSuccessResponse = ArboxWrappedResponse<ArboxLeadResource> & ArboxLeadResource;
+
 export interface ArboxErrorResponse {
-  // TODO: Confirm exact error shape from Arbox API docs
   error?: string;
   message?: string;
   code?: number;
+  statusCode?: number;
+  data?: unknown;
   [key: string]: unknown;
 }
 
@@ -105,6 +124,11 @@ export interface AppSettings {
   arboxAuthType: string;
   arboxHeaderName: string;
   arboxEndpoint: string;
+  arboxDefaultSourceId: string;
+  arboxDefaultStatusId: string;
+  arboxDefaultAssigneeId: string;
+  arboxAllowSms: string;
+  arboxAllowEmail: string;
   facebookVerifyToken: string;
   facebookAppSecret: string;
   facebookPageId: string;

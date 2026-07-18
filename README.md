@@ -56,3 +56,47 @@ value: en | he
 ## Important
 
 This patch is based on the uploaded `arboxgit.zip`. If your local project has newer files, compare before overwriting.
+
+
+## Arbox Public API v3 Settings
+
+Use these values in **Settings → Arbox API**:
+
+```text
+API Base URL: https://arboxserver.arboxapp.com/api/public/v3
+Auth Type: API Key Header
+Header Name: api-key
+Lead Create Endpoint: /leads
+```
+
+The app tests the connection with:
+
+```text
+GET /statuses
+```
+
+The app creates leads with:
+
+```text
+POST /leads
+```
+
+Required Arbox lead fields are:
+
+```text
+first_name
+phone
+location_id
+```
+
+The Branch Manager "Arbox Location ID" is sent as `location_id`.
+Use Arbox read endpoints to collect real IDs before sending production leads:
+
+```text
+GET /locations
+GET /sources
+GET /statuses
+GET /users
+GET /lostReasons
+GET /membershipTypes
+```

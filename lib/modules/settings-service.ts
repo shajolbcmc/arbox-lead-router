@@ -11,8 +11,16 @@ export const MASK = '••••••••';
 
 const DEFAULTS: AppSettings = {
   appLanguage: 'en',
-  arboxBaseUrl: '', arboxApiKey: '', arboxAuthType: 'bearer',
-  arboxHeaderName: 'Authorization', arboxEndpoint: '/leads',
+  arboxBaseUrl: 'https://arboxserver.arboxapp.com/api/public/v3',
+  arboxApiKey: '',
+  arboxAuthType: 'api-key',
+  arboxHeaderName: 'api-key',
+  arboxEndpoint: '/leads',
+  arboxDefaultSourceId: '',
+  arboxDefaultStatusId: '',
+  arboxDefaultAssigneeId: '',
+  arboxAllowSms: 'yes',
+  arboxAllowEmail: 'yes',
   facebookVerifyToken: '', facebookAppSecret: '', facebookPageId: '', facebookFormIds: '',
   googleSheetsEnabled: 'false', googleSheetsId: '', googleSheetsName: 'Leads',
   googleServiceEmail: '', googlePrivateKey: '', webhookSecret: '',

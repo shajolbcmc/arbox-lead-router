@@ -15,11 +15,16 @@ const MASK = '••••••••';
 
 const defaultSettings = {
   appLanguage: 'en' as Language,
-  arboxBaseUrl: '',
+  arboxBaseUrl: 'https://arboxserver.arboxapp.com/api/public/v3',
   arboxApiKey: '',
-  arboxAuthType: 'bearer',
-  arboxHeaderName: 'Authorization',
+  arboxAuthType: 'api-key',
+  arboxHeaderName: 'api-key',
   arboxEndpoint: '/leads',
+  arboxDefaultSourceId: '',
+  arboxDefaultStatusId: '',
+  arboxDefaultAssigneeId: '',
+  arboxAllowSms: 'yes',
+  arboxAllowEmail: 'yes',
   facebookVerifyToken: '',
   facebookAppSecret: '',
   facebookPageId: '',
@@ -173,7 +178,7 @@ export default function SettingsPage() {
             name="arboxBaseUrl"
             value={settings.arboxBaseUrl}
             onChange={set('arboxBaseUrl')}
-            placeholder="https://api.arbox.me/v2"
+            placeholder="https://arboxserver.arboxapp.com/api/public/v3"
             hint={t('apiBaseUrlHint')}
           />
           <Select
@@ -189,7 +194,7 @@ export default function SettingsPage() {
               name="arboxHeaderName"
               value={settings.arboxHeaderName}
               onChange={set('arboxHeaderName')}
-              placeholder="x-api-key"
+              placeholder="api-key"
               hint={t('headerNameHint')}
             />
           )}
@@ -210,6 +215,48 @@ export default function SettingsPage() {
             placeholder="/leads"
             hint={t('leadCreateEndpointHint')}
           />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <FormInput
+              label={t('arboxDefaultSourceId')}
+              name="arboxDefaultSourceId"
+              value={settings.arboxDefaultSourceId}
+              onChange={set('arboxDefaultSourceId')}
+              placeholder="42"
+              hint={t('arboxDefaultSourceIdHint')}
+            />
+            <FormInput
+              label={t('arboxDefaultStatusId')}
+              name="arboxDefaultStatusId"
+              value={settings.arboxDefaultStatusId}
+              onChange={set('arboxDefaultStatusId')}
+              placeholder="30"
+              hint={t('arboxDefaultStatusIdHint')}
+            />
+            <FormInput
+              label={t('arboxDefaultAssigneeId')}
+              name="arboxDefaultAssigneeId"
+              value={settings.arboxDefaultAssigneeId}
+              onChange={set('arboxDefaultAssigneeId')}
+              placeholder="456"
+              hint={t('arboxDefaultAssigneeIdHint')}
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Select
+              label={t('arboxAllowSms')}
+              name="arboxAllowSms"
+              value={settings.arboxAllowSms}
+              onChange={set('arboxAllowSms')}
+              options={[{ value: 'yes', label: t('yes') }, { value: 'no', label: t('no') }]}
+            />
+            <Select
+              label={t('arboxAllowEmail')}
+              name="arboxAllowEmail"
+              value={settings.arboxAllowEmail}
+              onChange={set('arboxAllowEmail')}
+              options={[{ value: 'yes', label: t('yes') }, { value: 'no', label: t('no') }]}
+            />
+          </div>
           <div className="pt-1">
             <Button variant="secondary" size="sm" onClick={testArbox} loading={testingArbox}>
               {t('testConnection')}

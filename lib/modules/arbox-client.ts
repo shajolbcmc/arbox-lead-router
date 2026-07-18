@@ -1,12 +1,14 @@
 // lib/modules/arbox-client.ts
-// TODO: Fill exact field names after receiving Arbox API documentation.
-// All field names marked UNKNOWN must be confirmed with the client.
+// Arbox Public API v3 client.
+// Docs used: https://arboxserver.arboxapp.com/docs/api#/
 
 import type {
   LeadData,
   ArboxCreateLeadPayload,
   ArboxSuccessResponse,
   ArboxErrorResponse,
+  ArboxLeadResource,
+  ArboxWrappedResponse,
 } from '@/lib/types';
 import { getSettings } from './settings-service';
 import { safeLogger } from './safe-logger';
@@ -23,34 +25,87 @@ function buildAuthHeader(authType: string, token: string, headerName: string): R
   if (!token) return {};
 
   switch (authType) {
+    case 'api-key':
+      return { [headerName || 'api-key']: token };
     case 'bearer':
       return { Authorization: `Bearer ${token}` };
-    case 'api-key':
-      return { [headerName || 'x-api-key']: token };
     case 'custom':
-      return { [headerName]: token };
+      return { [headerName || 'api-key']: token };
     default:
-      return { Authorization: `Bearer ${token}` };
+      return { 'api-key': token };
   }
 }
 
-function buildLeadPayload(lead: LeadData, branchId: string): ArboxCreateLeadPayload {
-  // TODO: Replace all field names below with exact names from Arbox API documentation.
-  // These are best-guess names only — confirm with client before going live.
+function toOptionalInt(value?: string | null): number | undefined {
+  if (!value) return undefined;
+  const parsed = Number.parseInt(String(value).trim(), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function toRequiredInt(value: string, fieldName: string): number {
+  const parsed = toOptionalInt(value);
+  if (!parsed) {
+    throw new Error(`${fieldName} must be a numeric Arbox ID.`);
+  }
+  return parsed;
+}
+
+function yesNo(value?: string): 'yes' | 'no' | undefined {
+  if (value === 'yes' || value === 'no') return value;
+  return undefined;
+}
+
+function buildComment(lead: LeadData): string | undefined {
+  const parts = [
+    lead.message ? `Message: ${lead.message}` : '',
+    lead.source ? `Source: ${lead.source}` : '',
+    lead.campaignName ? `Campaign: ${lead.campaignName}` : '',
+    lead.formName ? `Form: ${lead.formName}` : '',
+    lead.selectedBranch ? `Selected branch: ${lead.selectedBranch}` : '',
+  ].filter(Boolean);
+
+  return parts.length ? parts.join('\n') : undefined;
+}
+
+async function buildLeadPayload(lead: LeadData, locationId: string): Promise<ArboxCreateLeadPayload> {
+  const settings = await getSettings();
+
   return {
-    first_name: lead.firstName,    // UNKNOWN - confirm field name
-    last_name: lead.lastName,      // UNKNOWN - confirm field name
-    phone: lead.phone,             // UNKNOWN - might be: phone_number, mobile
-    email: lead.email,             // UNKNOWN - might be: email_address
-    branch_id: branchId,           // UNKNOWN - might be: location_id, account_id, club_id
-    source: lead.source,           // UNKNOWN - may not exist in Arbox
-    campaign: lead.campaignName,   // UNKNOWN - may not exist in Arbox
-    notes: lead.message || undefined, // UNKNOWN - may not exist in Arbox
-    // TODO: Add any additional required Arbox fields here
+    first_name: lead.firstName || lead.fullName || 'Unknown',
+    last_name: lead.lastName || undefined,
+    phone: lead.phone,
+    email: lead.email || undefined,
+    location_id: toRequiredInt(locationId, 'Arbox location_id'),
+    source_id: toOptionalInt(settings.arboxDefaultSourceId),
+    status_id: toOptionalInt(settings.arboxDefaultStatusId),
+    campaign: lead.campaignName || undefined,
+    assignee_id: toOptionalInt(settings.arboxDefaultAssigneeId),
+    comment: buildComment(lead),
+    city: lead.city || undefined,
+    allow_sms: yesNo(settings.arboxAllowSms),
+    allow_email: yesNo(settings.arboxAllowEmail),
   };
 }
 
-export async function sendLeadToArbox(lead: LeadData, branchId: string): Promise<ArboxSendResult> {
+function extractData(parsed: unknown): ArboxLeadResource | undefined {
+  if (!parsed || typeof parsed !== 'object') return undefined;
+
+  const obj = parsed as ArboxWrappedResponse<ArboxLeadResource> & ArboxLeadResource;
+
+  if (obj.data && typeof obj.data === 'object') {
+    return obj.data as ArboxLeadResource;
+  }
+
+  return obj as ArboxLeadResource;
+}
+
+function extractArboxLeadId(parsed: unknown): string {
+  const data = extractData(parsed);
+  const id = data?.user_id ?? data?.lead_id ?? data?.id;
+  return id === undefined || id === null ? '' : String(id);
+}
+
+export async function sendLeadToArbox(lead: LeadData, locationId: string): Promise<ArboxSendResult> {
   const settings = await getSettings();
 
   if (!settings.arboxBaseUrl || !settings.arboxApiKey || !settings.arboxEndpoint) {
@@ -65,20 +120,28 @@ export async function sendLeadToArbox(lead: LeadData, branchId: string): Promise
     };
   }
 
+  let payload: ArboxCreateLeadPayload;
+  try {
+    payload = await buildLeadPayload(lead, locationId);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Invalid Arbox lead payload.';
+    return { success: false, error: message };
+  }
+
   const url = `${settings.arboxBaseUrl.replace(/\/$/, '')}${settings.arboxEndpoint}`;
   const authHeaders = buildAuthHeader(settings.arboxAuthType, settings.arboxApiKey, settings.arboxHeaderName);
-  const payload = buildLeadPayload(lead, branchId);
 
   safeLogger.info('arbox-client', 'Sending lead to Arbox', {
     url,
     authType: settings.arboxAuthType,
-    branchId,
+    locationId,
   });
 
   try {
     const res = await fetch(url, {
       method: 'POST',
       headers: {
+        'Accept': 'application/json',
         'Content-Type': 'application/json',
         ...authHeaders,
       },
@@ -95,29 +158,30 @@ export async function sendLeadToArbox(lead: LeadData, branchId: string): Promise
 
     if (res.ok) {
       const data = parsed as ArboxSuccessResponse;
+      const arboxLeadId = extractArboxLeadId(parsed);
       safeLogger.info('arbox-client', 'Lead sent successfully', {
         status: res.status,
-        arboxId: data?.id,
+        arboxLeadId,
       });
       return {
         success: true,
-        leadId: String(data?.id ?? ''),
+        leadId: arboxLeadId,
         response: data,
         rawResponse: parsed,
       };
-    } else {
-      const err = parsed as ArboxErrorResponse;
-      safeLogger.error('arbox-client', 'Arbox API returned error', {
-        status: res.status,
-        error: err?.error,
-        message: err?.message,
-      });
-      return {
-        success: false,
-        error: err?.message || `HTTP ${res.status}`,
-        rawResponse: parsed,
-      };
     }
+
+    const err = parsed as ArboxErrorResponse;
+    safeLogger.error('arbox-client', 'Arbox API returned error', {
+      status: res.status,
+      error: err?.error,
+      message: err?.message,
+    });
+    return {
+      success: false,
+      error: err?.message || err?.error || `HTTP ${res.status}`,
+      rawResponse: parsed,
+    };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown network error';
     safeLogger.error('arbox-client', 'Network error sending to Arbox', { message });
@@ -135,20 +199,34 @@ export async function testArboxConnection(): Promise<{ success: boolean; message
     return { success: false, message: 'Base URL and API key are required.' };
   }
 
-  const url = `${settings.arboxBaseUrl.replace(/\/$/, '')}/health`;
+  const url = `${settings.arboxBaseUrl.replace(/\/$/, '')}/statuses`;
   const authHeaders = buildAuthHeader(settings.arboxAuthType, settings.arboxApiKey, settings.arboxHeaderName);
 
   try {
     const res = await fetch(url, {
       method: 'GET',
-      headers: { ...authHeaders },
-      signal: AbortSignal.timeout(8000),
+      headers: {
+        'Accept': 'application/json',
+        ...authHeaders,
+      },
+      signal: AbortSignal.timeout(10000),
     });
 
+    const rawText = await res.text();
+
     if (res.ok) {
-      return { success: true, message: `Connected. HTTP ${res.status}` };
+      return { success: true, message: `Connected to Arbox. GET /statuses returned HTTP ${res.status}.` };
     }
-    return { success: false, message: `HTTP ${res.status} - check credentials.` };
+
+    let detail = '';
+    try {
+      const parsed = JSON.parse(rawText) as ArboxErrorResponse;
+      detail = parsed.message || parsed.error || '';
+    } catch {
+      detail = rawText.slice(0, 120);
+    }
+
+    return { success: false, message: `HTTP ${res.status}. ${detail || 'Check API key and header name.'}` };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error';
     return { success: false, message: `Connection failed: ${message}` };

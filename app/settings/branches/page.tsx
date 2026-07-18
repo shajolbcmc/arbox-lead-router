@@ -148,7 +148,7 @@ export default function BranchesPage() {
                 name="arboxBranchId"
                 value={form.arboxBranchId}
                 onChange={set('arboxBranchId')}
-                placeholder="1042"
+                placeholder="123"
                 hint={t('arboxBranchIdHint')}
                 required
               />
