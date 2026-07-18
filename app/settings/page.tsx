@@ -39,6 +39,17 @@ const defaultSettings = {
 
 type Settings = typeof defaultSettings;
 
+type LookupItem = { id: string; name: string; raw?: unknown };
+type LookupSection = {
+  key: string;
+  title: string;
+  endpoint: string;
+  success: boolean;
+  status?: number;
+  message?: string;
+  items: LookupItem[];
+};
+
 export default function SettingsPage() {
   const { toasts, addToast, removeToast } = useToast();
   const { t, language, setLanguage } = useI18n();
@@ -46,6 +57,8 @@ export default function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testingArbox, setTestingArbox] = useState(false);
+  const [fetchingArboxIds, setFetchingArboxIds] = useState(false);
+  const [arboxLookups, setArboxLookups] = useState<LookupSection[]>([]);
   const [testingSheets, setTestingSheets] = useState(false);
 
   const AUTH_TYPES = useMemo(() => [
@@ -122,6 +135,20 @@ export default function SettingsPage() {
       addToast(t('testRequestFailed'), 'error');
     } finally {
       setTestingArbox(false);
+    }
+  };
+
+  const fetchArboxIds = async () => {
+    setFetchingArboxIds(true);
+    try {
+      const res = await fetch('/api/arbox/lookup', { method: 'POST' });
+      const data = await res.json();
+      setArboxLookups(data.sections || []);
+      addToast(data.message || 'Fetched Arbox IDs.', data.success ? 'success' : 'error');
+    } catch {
+      addToast('Failed to fetch Arbox IDs.', 'error');
+    } finally {
+      setFetchingArboxIds(false);
     }
   };
 
@@ -257,14 +284,63 @@ export default function SettingsPage() {
               options={[{ value: 'yes', label: t('yes') }, { value: 'no', label: t('no') }]}
             />
           </div>
-          <div className="pt-1">
+          <div className="pt-1 flex flex-wrap items-center gap-2">
             <Button variant="secondary" size="sm" onClick={testArbox} loading={testingArbox}>
               {t('testConnection')}
             </Button>
-            <p className="mt-2 text-xs text-amber-600">
-              {t('arboxTodo')}
-            </p>
+            <Button variant="secondary" size="sm" onClick={fetchArboxIds} loading={fetchingArboxIds}>
+              Fetch Arbox IDs
+            </Button>
           </div>
+          <p className="mt-2 text-xs text-amber-600">
+            {t('arboxTodo')}
+          </p>
+
+          {arboxLookups.length > 0 && (
+            <div className="mt-4 space-y-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Arbox IDs from the connected account</h3>
+                <p className="text-xs text-slate-500 mt-1">Copy these real IDs into Source ID, Status ID, Assignee ID, and Branch Manager location_id fields.</p>
+              </div>
+
+              {arboxLookups.map(section => (
+                <div key={section.key} className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                  <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-3 py-2">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900">{section.title}</div>
+                      <div className="text-[11px] text-slate-400 font-mono">GET {section.endpoint}</div>
+                    </div>
+                    <span className={section.success ? 'text-[11px] font-semibold text-emerald-600' : 'text-[11px] font-semibold text-red-600'}>
+                      {section.success ? `HTTP ${section.status || 200}` : (section.message || 'Failed')}
+                    </span>
+                  </div>
+
+                  {section.items.length > 0 ? (
+                    <div className="max-h-64 overflow-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-50 text-slate-500">
+                          <tr>
+                            <th className="text-left font-medium px-3 py-2 w-28">ID</th>
+                            <th className="text-left font-medium px-3 py-2">Name</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {section.items.slice(0, 100).map((item, index) => (
+                            <tr key={`${section.key}-${item.id}-${index}`} className="border-t border-slate-100">
+                              <td className="px-3 py-2 font-mono text-slate-900">{item.id}</td>
+                              <td className="px-3 py-2 text-slate-700">{item.name}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="px-3 py-3 text-xs text-slate-500">No records returned or this API key does not have permission for this endpoint.</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </SettingsCard>
 
         {/* ── Facebook ── */}
