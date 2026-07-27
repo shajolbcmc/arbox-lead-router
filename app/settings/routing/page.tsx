@@ -100,18 +100,45 @@ export default function RoutingPage() {
     { value: 'regex', label: t('regex') },
   ], [t]);
 
-  const fetchRulesAndBranches = () => {
+  const fetchRulesAndBranches = async () => {
     setLoading(true);
-    Promise.all([
-      fetch('/api/routing-rules').then(r => r.json()),
-      fetch('/api/branches').then(r => r.json()),
-    ])
-      .then(([rulesData, branchData]) => {
-        setRules(rulesData.data ?? []);
-        setBranches(branchData.data ?? []);
-      })
-      .catch(() => addToast(t('networkError'), 'error'))
-      .finally(() => setLoading(false));
+
+    try {
+      // Load both endpoints independently. A routing-rules failure must not
+      // hide branches that were loaded successfully from /api/branches.
+      const [rulesResult, branchesResult] = await Promise.allSettled([
+        fetch('/api/routing-rules', { cache: 'no-store' }),
+        fetch('/api/branches', { cache: 'no-store' }),
+      ]);
+
+      let hasError = false;
+
+      if (branchesResult.status === 'fulfilled') {
+        const branchData = await branchesResult.value.json().catch(() => null);
+        if (branchesResult.value.ok && branchData?.success) {
+          setBranches(branchData.data ?? []);
+        } else {
+          hasError = true;
+        }
+      } else {
+        hasError = true;
+      }
+
+      if (rulesResult.status === 'fulfilled') {
+        const rulesData = await rulesResult.value.json().catch(() => null);
+        if (rulesResult.value.ok && rulesData?.success) {
+          setRules(rulesData.data ?? []);
+        } else {
+          hasError = true;
+        }
+      } else {
+        hasError = true;
+      }
+
+      if (hasError) addToast(t('networkError'), 'error');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const fetchLookups = async (showToast = false) => {

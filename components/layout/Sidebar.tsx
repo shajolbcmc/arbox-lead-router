@@ -7,10 +7,12 @@ import { useI18n } from '@/lib/i18n/useI18n';
 import type { TranslationKey } from '@/lib/i18n/translations';
 
 const NAV: Array<{ href: string; labelKey: TranslationKey; icon: string }> = [
-  { href: '/',           labelKey: 'dashboard', icon: '◈' },
-  { href: '/leads',      labelKey: 'leads',     icon: '◎' },
-  { href: '/leads/new',  labelKey: 'newLead',   icon: '＋' },
-  { href: '/settings',   labelKey: 'settings',  icon: '⚙' },
+  { href: '/',                  labelKey: 'dashboard',     icon: '◈' },
+  { href: '/leads',             labelKey: 'leads',         icon: '◎' },
+  { href: '/leads/new',         labelKey: 'newLead',       icon: '＋' },
+  { href: '/settings',          labelKey: 'settings',      icon: '⚙' },
+  { href: '/settings/branches', labelKey: 'branchManager', icon: '▦' },
+  { href: '/settings/routing',  labelKey: 'routingRules',  icon: '⇄' },
 ];
 
 export default function Sidebar() {
@@ -30,7 +32,9 @@ export default function Sidebar() {
         {NAV.map(item => {
           const active = item.href === '/'
             ? path === '/'
-            : path.startsWith(item.href);
+            : item.href === '/settings'
+              ? path === '/settings'
+              : path === item.href || path.startsWith(`${item.href}/`);
           return (
             <Link
               key={item.href}
