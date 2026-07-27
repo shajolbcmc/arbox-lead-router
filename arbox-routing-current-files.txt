@@ -1,0 +1,2999 @@
+﻿==================================================
+FILE: app\api\leads\import\route.ts
+==================================================
+// app/api/leads/import/route.ts
+import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma/client';
+import { normalizeManualPayload } from '@/lib/modules/lead-normalizer';
+import { validateLead } from '@/lib/modules/lead-validator';
+import { checkDuplicate } from '@/lib/modules/duplicate-checker';
+import { resolveRoute } from '@/lib/modules/routing-engine';
+import { processLead } from '@/lib/modules/lead-processor';
+
+type CsvRow = Record<string, string>;
+
+const MAX_IMPORT_ROWS = 500;
+
+function parseCsvLine(line: string): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < line.length; i += 1) {
+    const char = line[i];
+    const next = line[i + 1];
+
+    if (char === '"' && inQuotes && next === '"') {
+      current += '"';
+      i += 1;
+      continue;
+    }
+
+    if (char === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+
+    if (char === ',' && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+      continue;
+    }
+
+    current += char;
+  }
+
+  result.push(current.trim());
+  return result;
+}
+
+function parseCsv(text: string): CsvRow[] {
+  const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const lines = normalized.split('\n').filter(line => line.trim().length > 0);
+  if (lines.length < 2) return [];
+
+  const headers = parseCsvLine(lines[0]).map(header => header.trim());
+  return lines.slice(1).map(line => {
+    const values = parseCsvLine(line);
+    const row: CsvRow = {};
+    headers.forEach((header, index) => {
+      row[header] = values[index] ?? '';
+    });
+    return row;
+  });
+}
+
+function readRowValue(row: CsvRow, keys: string[]): string {
+  for (const key of keys) {
+    if (row[key] !== undefined && row[key] !== '') return row[key];
+  }
+  return '';
+}
+
+function mapCsvRowToManualPayload(row: CsvRow): Record<string, string> {
+  return {
+    fullName: readRowValue(row, ['fullName', 'full_name', 'name']),
+    firstName: readRowValue(row, ['firstName', 'first_name']),
+    lastName: readRowValue(row, ['lastName', 'last_name']),
+    phone: readRowValue(row, ['phone', 'mobile', 'phone_number']),
+    email: readRowValue(row, ['email', 'email_address']),
+    source: readRowValue(row, ['source']) || 'manual',
+    campaignName: readRowValue(row, ['campaignName', 'campaign_name', 'campaign']),
+    formName: readRowValue(row, ['formName', 'form_name']),
+    city: readRowValue(row, ['city']),
+    selectedBranch: readRowValue(row, ['selectedBranch', 'selected_branch', 'branch']),
+    message: readRowValue(row, ['message', 'notes']),
+  };
+}
+
+async function saveImportedLeadOnly(payload: Record<string, string>) {
+  const lead = normalizeManualPayload(payload);
+  const validation = validateLead(lead);
+  const dup = validation.valid ? await checkDuplicate(lead) : { isDuplicate: false };
+  const route = validation.valid && !dup.isDuplicate
+    ? await resolveRoute(lead)
+    : { branchId: '', branchName: '', ruleName: '' };
+
+  const status = !validation.valid ? 'invalid' : dup.isDuplicate ? 'duplicate' : 'pending';
+  const errorMessage = !validation.valid
+    ? validation.errors.join('; ')
+    : dup.isDuplicate ? `Duplicate of lead ${dup.existingLeadId}` : '';
+
+  const saved = await prisma.lead.create({
+    data: {
+      fullName: lead.fullName,
+      firstName: lead.firstName,
+      lastName: lead.lastName,
+      phone: lead.phone,
+      email: lead.email,
+      source: lead.source,
+      campaignId: lead.campaignId,
+      campaignName: lead.campaignName,
+      formId: lead.formId,
+      formName: lead.formName,
+      city: lead.city,
+      selectedBranch: lead.selectedBranch,
+      resolvedBranchId: route.branchId,
+      resolvedBranchName: route.branchName,
+      message: lead.message,
+      status,
+      errorMessage,
+      rawPayload: JSON.stringify(lead.rawPayload),
+      arboxResponse: '',
+    },
+  });
+
+  await prisma.leadEventLog.create({
+    data: {
+      leadId: saved.id,
+      step: 'csv-import',
+      status,
+      message: status === 'pending'
+        ? 'Imported to dashboard only. Not sent to Arbox.'
+        : errorMessage,
+      metadata: JSON.stringify({ importedOnly: true, ruleName: route.ruleName }),
+    },
+  });
+
+  return { success: status === 'pending', leadId: saved.id, status, message: errorMessage || 'Imported.' };
+}
+
+export async function POST(request: NextRequest) {
+  let formData: FormData;
+  try {
+    formData = await request.formData();
+  } catch {
+    return NextResponse.json({ success: false, error: 'Invalid form data.' }, { status: 400 });
+  }
+
+  const file = formData.get('file');
+  const sendToArbox = formData.get('sendToArbox') === 'true';
+
+  if (!(file instanceof File)) {
+    return NextResponse.json({ success: false, error: 'CSV file is required.' }, { status: 400 });
+  }
+
+  const rows = parseCsv(await file.text());
+  if (rows.length === 0) {
+    return NextResponse.json({ success: false, error: 'CSV has no importable rows.' }, { status: 400 });
+  }
+  if (rows.length > MAX_IMPORT_ROWS) {
+    return NextResponse.json({ success: false, error: `Import limit is ${MAX_IMPORT_ROWS} rows per file.` }, { status: 400 });
+  }
+
+  const results = [];
+  for (const row of rows) {
+    const payload = mapCsvRowToManualPayload(row);
+    const result = sendToArbox
+      ? await processLead(normalizeManualPayload(payload))
+      : await saveImportedLeadOnly(payload);
+    results.push(result);
+  }
+
+  const summary = results.reduce(
+    (acc, result) => {
+      acc.total += 1;
+      acc[result.status] = (acc[result.status] ?? 0) + 1;
+      return acc;
+    },
+    { total: 0 } as Record<string, number>
+  );
+
+  return NextResponse.json({
+    success: true,
+    data: { summary, results },
+    message: `Imported ${summary.total} lead${summary.total === 1 ? '' : 's'}.`,
+  });
+}
+
+
+==================================================
+FILE: app\api\leads\manual\route.ts
+==================================================
+// app/api/leads/manual/route.ts
+import { NextRequest, NextResponse } from 'next/server';
+import { normalizeManualPayload } from '@/lib/modules/lead-normalizer';
+import { processLead } from '@/lib/modules/lead-processor';
+import { safeLogger } from '@/lib/modules/safe-logger';
+
+export async function POST(request: NextRequest) {
+  try {
+    let body: Record<string, string>;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ success: false, error: 'Invalid JSON body' }, { status: 400 });
+    }
+
+    const normalized = normalizeManualPayload(body);
+    const result = await processLead(normalized);
+
+    return NextResponse.json(result);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown error';
+    safeLogger.error('manual-lead', 'Unhandled error', { message });
+    return NextResponse.json({ success: false, error: 'Internal server error' }, { status: 500 });
+  }
+}
+
+
+==================================================
+FILE: app\api\routing-rules\route.ts
+==================================================
+import { NextRequest, NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma/client';
+
+export async function GET() {
+  const rules = await prisma.routingRule.findMany({
+    include: { branch: true },
+    orderBy: { priority: 'desc' },
+  });
+  return NextResponse.json({ success: true, data: rules });
+}
+
+export async function POST(request: NextRequest) {
+  const body = await request.json();
+  const { name, priority = 0, field, operator, value, branchId, isActive = true } = body;
+  if (!name || !field || !operator || !value || !branchId)
+    return NextResponse.json({ success: false, error: 'name, field, operator, value, and branchId are required.' }, { status: 400 });
+  const rule = await prisma.routingRule.create({
+    data: { name, priority: Number(priority), field, operator, value, branchId, isActive },
+    include: { branch: true },
+  });
+  return NextResponse.json({ success: true, data: rule }, { status: 201 });
+}
+
+
+==================================================
+FILE: app\api\webhooks\facebook\route.ts
+==================================================
+// app/api/webhooks/facebook/route.ts
+import { NextRequest, NextResponse } from 'next/server';
+import { getSetting } from '@/lib/modules/settings-service';
+import { normalizeFacebookPayload } from '@/lib/modules/lead-normalizer';
+import { processLead } from '@/lib/modules/lead-processor';
+import { safeLogger } from '@/lib/modules/safe-logger';
+import type { FacebookWebhookPayload } from '@/lib/types';
+import crypto from 'crypto';
+
+// GET: Facebook webhook verification handshake
+export async function GET(request: NextRequest) {
+  const { searchParams } = new URL(request.url);
+  const mode = searchParams.get('hub.mode');
+  const token = searchParams.get('hub.verify_token');
+  const challenge = searchParams.get('hub.challenge');
+
+  const verifyToken = await getSetting('facebookVerifyToken');
+
+  if (!verifyToken) {
+    safeLogger.warn('facebook-webhook', 'Verify token not configured in settings');
+    return new NextResponse('Verify token not configured', { status: 500 });
+  }
+
+  if (mode === 'subscribe' && token === verifyToken) {
+    safeLogger.info('facebook-webhook', 'Webhook verified');
+    return new NextResponse(challenge, { status: 200 });
+  }
+
+  safeLogger.warn('facebook-webhook', 'Webhook verification failed', { mode, tokenMatch: token === verifyToken });
+  return new NextResponse('Forbidden', { status: 403 });
+}
+
+// POST: Receive lead from Facebook Lead Ads
+export async function POST(request: NextRequest) {
+  try {
+    const rawBody = await request.text();
+    const appSecret = await getSetting('facebookAppSecret');
+
+    // Verify X-Hub-Signature-256 if app secret is set
+    if (appSecret) {
+      const signature = request.headers.get('x-hub-signature-256');
+      if (!signature) {
+        safeLogger.warn('facebook-webhook', 'Missing X-Hub-Signature-256');
+        return NextResponse.json({ error: 'Missing signature' }, { status: 401 });
+      }
+      const expected = `sha256=${crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex')}`;
+      if (signature !== expected) {
+        safeLogger.warn('facebook-webhook', 'Invalid Facebook signature');
+        return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
+      }
+    }
+
+    let payload: FacebookWebhookPayload;
+    try {
+      payload = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
+    }
+
+    if (payload.object !== 'page') {
+      return NextResponse.json({ received: true, skipped: 'not a page event' });
+    }
+
+    // Process each entry
+    const results = [];
+    for (const entry of payload.entry ?? []) {
+      for (const change of entry.changes ?? []) {
+        if (change.field !== 'leadgen') continue;
+        const normalized = normalizeFacebookPayload({
+          object: 'page',
+          entry: [{ ...entry, changes: [change] }],
+        });
+        const result = await processLead(normalized);
+        results.push(result);
+      }
+    }
+
+    return NextResponse.json({ received: true, processed: results.length, results });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown error';
+    safeLogger.error('facebook-webhook', 'Unhandled error', { message });
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  }
+}
+
+
+==================================================
+FILE: app\api\webhooks\website\route.ts
+==================================================
+// app/api/webhooks/website/route.ts
+import { NextRequest, NextResponse } from 'next/server';
+import { getSetting } from '@/lib/modules/settings-service';
+import { normalizeWebsitePayload } from '@/lib/modules/lead-normalizer';
+import { processLead } from '@/lib/modules/lead-processor';
+import { safeLogger } from '@/lib/modules/safe-logger';
+import type { WebsiteFormPayload } from '@/lib/types';
+
+export async function POST(request: NextRequest) {
+  try {
+    // Verify webhook secret header
+    const webhookSecret = await getSetting('webhookSecret');
+    if (webhookSecret) {
+      const incoming = request.headers.get('x-webhook-secret');
+      if (!incoming || incoming !== webhookSecret) {
+        safeLogger.warn('website-webhook', 'Invalid or missing x-webhook-secret');
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+    }
+
+    // TODO: Add rate limiting here before production deployment
+
+    let payload: WebsiteFormPayload;
+    try {
+      payload = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+
+    const normalized = normalizeWebsitePayload(payload);
+    const result = await processLead(normalized);
+
+    return NextResponse.json({ received: true, ...result });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown error';
+    safeLogger.error('website-webhook', 'Unhandled error', { message });
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  }
+}
+
+
+==================================================
+FILE: app\settings\page.tsx
+==================================================
+// app/settings/page.tsx
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import SettingsCard from '@/components/ui/SettingsCard';
+import FormInput from '@/components/ui/FormInput';
+import Select from '@/components/ui/Select';
+import TextArea from '@/components/ui/TextArea';
+import Button from '@/components/ui/Button';
+import ToastContainer, { useToast } from '@/components/ui/ToastContainer';
+import { useI18n } from '@/lib/i18n/useI18n';
+import { isLanguage, type Language } from '@/lib/i18n/translations';
+
+const MASK = 'â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢';
+
+const defaultSettings = {
+  appLanguage: 'en' as Language,
+  arboxBaseUrl: 'https://arboxserver.arboxapp.com/api/public/v3',
+  arboxApiKey: '',
+  arboxAuthType: 'api-key',
+  arboxHeaderName: 'api-key',
+  arboxEndpoint: '/leads',
+  arboxDefaultSourceId: '',
+  arboxDefaultStatusId: '',
+  arboxDefaultAssigneeId: '',
+  arboxAllowSms: 'yes',
+  arboxAllowEmail: 'yes',
+  facebookVerifyToken: '',
+  facebookAppSecret: '',
+  facebookPageId: '',
+  facebookFormIds: '',
+  googleSheetsEnabled: 'false',
+  googleSheetsId: '',
+  googleSheetsName: 'Leads',
+  googleServiceEmail: '',
+  googlePrivateKey: '',
+  webhookSecret: '',
+};
+
+type Settings = typeof defaultSettings;
+
+type LookupItem = { id: string; name: string; raw?: unknown };
+type LookupSection = {
+  key: string;
+  title: string;
+  endpoint: string;
+  success: boolean;
+  status?: number;
+  message?: string;
+  items: LookupItem[];
+};
+
+export default function SettingsPage() {
+  const { toasts, addToast, removeToast } = useToast();
+  const { t, language, setLanguage } = useI18n();
+  const [settings, setSettings] = useState<Settings>(defaultSettings);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [testingArbox, setTestingArbox] = useState(false);
+  const [fetchingArboxIds, setFetchingArboxIds] = useState(false);
+  const [arboxLookups, setArboxLookups] = useState<LookupSection[]>([]);
+  const [testingSheets, setTestingSheets] = useState(false);
+
+  const AUTH_TYPES = useMemo(() => [
+    { value: 'bearer',  label: t('bearerToken') },
+    { value: 'api-key', label: t('apiKeyHeader') },
+    { value: 'custom',  label: t('customHeaderName') },
+  ], [t]);
+
+  const LANGUAGE_OPTIONS = useMemo(() => [
+    { value: 'en', label: t('english') },
+    { value: 'he', label: t('hebrew') },
+  ], [t]);
+
+  useEffect(() => {
+    fetch('/api/settings')
+      .then(r => r.json())
+      .then(d => {
+        if (d.data) {
+          const next = { ...defaultSettings, ...d.data } as Settings;
+          if (!isLanguage(next.appLanguage)) next.appLanguage = 'en';
+          setSettings(next);
+          setLanguage(next.appLanguage);
+        } else {
+          setSettings(s => ({ ...s, appLanguage: language }));
+        }
+        setLoading(false);
+      })
+      .catch(() => setLoading(false));
+  }, []);
+
+  const set = (key: keyof Settings) => (val: string) =>
+    setSettings(s => ({ ...s, [key]: key === 'appLanguage' && !isLanguage(val) ? 'en' : val } as Settings));
+
+  const handleLanguageChange = (val: string) => {
+    const nextLanguage = isLanguage(val) ? val : 'en';
+    setLanguage(nextLanguage);
+    setSettings(s => ({ ...s, appLanguage: nextLanguage }));
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(settings),
+      });
+      const data = await res.json();
+      if (data.success) {
+        if (data.data) {
+          const next = { ...defaultSettings, ...data.data } as Settings;
+          if (!isLanguage(next.appLanguage)) next.appLanguage = language;
+          setSettings(next);
+          setLanguage(next.appLanguage);
+        }
+        addToast(t('settingsSaved'), 'success');
+      } else {
+        addToast(data.error || t('failedToSaveSettings'), 'error');
+      }
+    } catch {
+      addToast(t('networkErrorSavingSettings'), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const testArbox = async () => {
+    setTestingArbox(true);
+    try {
+      const res = await fetch('/api/test/arbox', { method: 'POST' });
+      const data = await res.json();
+      addToast(data.message, data.success ? 'success' : 'error');
+    } catch {
+      addToast(t('testRequestFailed'), 'error');
+    } finally {
+      setTestingArbox(false);
+    }
+  };
+
+  const fetchArboxIds = async () => {
+    setFetchingArboxIds(true);
+    try {
+      const res = await fetch('/api/arbox/lookup', { method: 'POST' });
+      const data = await res.json();
+      setArboxLookups(data.sections || []);
+      addToast(data.message || 'Fetched Arbox IDs.', data.success ? 'success' : 'error');
+    } catch {
+      addToast('Failed to fetch Arbox IDs.', 'error');
+    } finally {
+      setFetchingArboxIds(false);
+    }
+  };
+
+  const testSheets = async () => {
+    setTestingSheets(true);
+    try {
+      const res = await fetch('/api/test/google-sheets', { method: 'POST' });
+      const data = await res.json();
+      addToast(data.message, data.success ? 'success' : 'warning');
+    } catch {
+      addToast(t('testRequestFailed'), 'error');
+    } finally {
+      setTestingSheets(false);
+    }
+  };
+
+  if (loading) return <div className="p-8 text-slate-400 text-sm">{t('loadingSettings')}</div>;
+
+  return (
+    <div className="p-8 max-w-3xl">
+      <ToastContainer toasts={toasts} removeToast={removeToast} />
+
+      <div className="mb-8">
+        <h1 className="text-2xl font-bold text-slate-900">{t('settings')}</h1>
+        <p className="text-slate-500 text-sm mt-0.5">
+          {t('settingsDescription')}
+        </p>
+      </div>
+
+      <div className="space-y-6">
+
+        {/* â”€â”€ Language â”€â”€ */}
+        <SettingsCard
+          title={t('languageSettings')}
+          description={t('languageSettingsDescription')}
+        >
+          <Select
+            label={t('appLanguage')}
+            name="appLanguage"
+            value={settings.appLanguage}
+            onChange={handleLanguageChange}
+            options={LANGUAGE_OPTIONS}
+            hint={t('appLanguageHint')}
+          />
+        </SettingsCard>
+
+        {/* â”€â”€ Arbox API â”€â”€ */}
+        <SettingsCard
+          title={t('arboxApi')}
+          description={t('arboxApiDescription')}
+        >
+          <FormInput
+            label={t('apiBaseUrl')}
+            name="arboxBaseUrl"
+            value={settings.arboxBaseUrl}
+            onChange={set('arboxBaseUrl')}
+            placeholder="https://arboxserver.arboxapp.com/api/public/v3"
+            hint={t('apiBaseUrlHint')}
+          />
+          <Select
+            label={t('authType')}
+            name="arboxAuthType"
+            value={settings.arboxAuthType}
+            onChange={set('arboxAuthType')}
+            options={AUTH_TYPES}
+          />
+          {(settings.arboxAuthType === 'api-key' || settings.arboxAuthType === 'custom') && (
+            <FormInput
+              label={t('headerName')}
+              name="arboxHeaderName"
+              value={settings.arboxHeaderName}
+              onChange={set('arboxHeaderName')}
+              placeholder="api-key"
+              hint={t('headerNameHint')}
+            />
+          )}
+          <FormInput
+            label={t('apiKeyToken')}
+            name="arboxApiKey"
+            value={settings.arboxApiKey}
+            onChange={set('arboxApiKey')}
+            placeholder={settings.arboxApiKey === MASK ? MASK : t('apiKeyPlaceholder')}
+            masked
+            hint={t('apiKeyHint')}
+          />
+          <FormInput
+            label={t('leadCreateEndpoint')}
+            name="arboxEndpoint"
+            value={settings.arboxEndpoint}
+            onChange={set('arboxEndpoint')}
+            placeholder="/leads"
+            hint={t('leadCreateEndpointHint')}
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <FormInput
+              label={t('arboxDefaultSourceId')}
+              name="arboxDefaultSourceId"
+              value={settings.arboxDefaultSourceId}
+              onChange={set('arboxDefaultSourceId')}
+              placeholder="42"
+              hint={t('arboxDefaultSourceIdHint')}
+            />
+            <FormInput
+              label={t('arboxDefaultStatusId')}
+              name="arboxDefaultStatusId"
+              value={settings.arboxDefaultStatusId}
+              onChange={set('arboxDefaultStatusId')}
+              placeholder="30"
+              hint={t('arboxDefaultStatusIdHint')}
+            />
+            <FormInput
+              label={t('arboxDefaultAssigneeId')}
+              name="arboxDefaultAssigneeId"
+              value={settings.arboxDefaultAssigneeId}
+              onChange={set('arboxDefaultAssigneeId')}
+              placeholder="456"
+              hint={t('arboxDefaultAssigneeIdHint')}
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Select
+              label={t('arboxAllowSms')}
+              name="arboxAllowSms"
+              value={settings.arboxAllowSms}
+              onChange={set('arboxAllowSms')}
+              options={[{ value: 'yes', label: t('yes') }, { value: 'no', label: t('no') }]}
+            />
+            <Select
+              label={t('arboxAllowEmail')}
+              name="arboxAllowEmail"
+              value={settings.arboxAllowEmail}
+              onChange={set('arboxAllowEmail')}
+              options={[{ value: 'yes', label: t('yes') }, { value: 'no', label: t('no') }]}
+            />
+          </div>
+          <div className="pt-1 flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={testArbox} loading={testingArbox}>
+              {t('testConnection')}
+            </Button>
+            <Button variant="secondary" size="sm" onClick={fetchArboxIds} loading={fetchingArboxIds}>
+              Fetch Arbox IDs
+            </Button>
+          </div>
+          <p className="mt-2 text-xs text-amber-600">
+            {t('arboxTodo')}
+          </p>
+
+          {arboxLookups.length > 0 && (
+            <div className="mt-4 space-y-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">Arbox IDs from the connected account</h3>
+                <p className="text-xs text-slate-500 mt-1">Copy these real IDs into Source ID, Status ID, Assignee ID, and Branch Manager location_id fields.</p>
+              </div>
+
+              {arboxLookups.map(section => (
+                <div key={section.key} className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                  <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-3 py-2">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900">{section.title}</div>
+                      <div className="text-[11px] text-slate-400 font-mono">GET {section.endpoint}</div>
+                    </div>
+                    <span className={section.success ? 'text-[11px] font-semibold text-emerald-600' : 'text-[11px] font-semibold text-red-600'}>
+                      {section.success ? `HTTP ${section.status || 200}` : (section.message || 'Failed')}
+                    </span>
+                  </div>
+
+                  {section.items.length > 0 ? (
+                    <div className="max-h-64 overflow-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-50 text-slate-500">
+                          <tr>
+                            <th className="text-left font-medium px-3 py-2 w-28">ID</th>
+                            <th className="text-left font-medium px-3 py-2">Name</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {section.items.slice(0, 100).map((item, index) => (
+                            <tr key={`${section.key}-${item.id}-${index}`} className="border-t border-slate-100">
+                              <td className="px-3 py-2 font-mono text-slate-900">{item.id}</td>
+                              <td className="px-3 py-2 text-slate-700">{item.name}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="px-3 py-3 text-xs text-slate-500">No records returned or this API key does not have permission for this endpoint.</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </SettingsCard>
+
+        {/* â”€â”€ Facebook â”€â”€ */}
+        <SettingsCard
+          title={t('facebookLeadAds')}
+          description={t('facebookLeadAdsDescription')}
+        >
+          <div className="bg-slate-50 rounded-lg px-4 py-3 text-xs text-slate-600 font-mono border border-slate-200">
+            {t('webhookUrl')}: <strong>{typeof window !== 'undefined' ? window.location.origin : 'https://yourdomain.com'}/api/webhooks/facebook</strong>
+          </div>
+          <FormInput
+            label={t('verifyToken')}
+            name="facebookVerifyToken"
+            value={settings.facebookVerifyToken}
+            onChange={set('facebookVerifyToken')}
+            placeholder="arbox_verify_2025"
+            hint={t('verifyTokenHint')}
+          />
+          <FormInput
+            label={t('appSecret')}
+            name="facebookAppSecret"
+            value={settings.facebookAppSecret}
+            onChange={set('facebookAppSecret')}
+            placeholder={settings.facebookAppSecret === MASK ? MASK : t('facebookAppSecretPlaceholder')}
+            masked
+            hint={t('appSecretHint')}
+          />
+          <FormInput
+            label={t('pageId')}
+            name="facebookPageId"
+            value={settings.facebookPageId}
+            onChange={set('facebookPageId')}
+            placeholder="123456789012345"
+          />
+          <FormInput
+            label={t('formIdsComma')}
+            name="facebookFormIds"
+            value={settings.facebookFormIds}
+            onChange={set('facebookFormIds')}
+            placeholder="111111111,222222222"
+            hint={t('formIdsHint')}
+          />
+        </SettingsCard>
+
+        {/* â”€â”€ Google Sheets â”€â”€ */}
+        <SettingsCard
+          title={t('googleSheetsLogging')}
+          description={t('googleSheetsDescription')}
+        >
+          <Select
+            label={t('enableGoogleSheets')}
+            name="googleSheetsEnabled"
+            value={settings.googleSheetsEnabled}
+            onChange={set('googleSheetsEnabled')}
+            options={[{ value: 'false', label: t('disabled') }, { value: 'true', label: t('enabled') }]}
+          />
+          {settings.googleSheetsEnabled === 'true' && (
+            <>
+              <FormInput
+                label={t('spreadsheetId')}
+                name="googleSheetsId"
+                value={settings.googleSheetsId}
+                onChange={set('googleSheetsId')}
+                placeholder="1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgVE2upms"
+                hint={t('spreadsheetIdHint')}
+              />
+              <FormInput
+                label={t('sheetTabName')}
+                name="googleSheetsName"
+                value={settings.googleSheetsName}
+                onChange={set('googleSheetsName')}
+                placeholder="Leads"
+              />
+              <FormInput
+                label={t('serviceAccountEmail')}
+                name="googleServiceEmail"
+                value={settings.googleServiceEmail}
+                onChange={set('googleServiceEmail')}
+                placeholder="lead-router@your-project.iam.gserviceaccount.com"
+                hint={t('serviceAccountEmailHint')}
+              />
+              <TextArea
+                label={t('serviceAccountPrivateKey')}
+                name="googlePrivateKey"
+                value={settings.googlePrivateKey === MASK ? '' : settings.googlePrivateKey}
+                onChange={set('googlePrivateKey')}
+                placeholder={'-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----'}
+                hint={t('privateKeyHint')}
+                rows={5}
+              />
+              <div className="pt-1">
+                <Button variant="secondary" size="sm" onClick={testSheets} loading={testingSheets}>
+                  {t('testSheetsConnection')}
+                </Button>
+                <p className="mt-2 text-xs text-amber-600">
+                  {t('sheetsTodo')}
+                </p>
+              </div>
+            </>
+          )}
+        </SettingsCard>
+
+        {/* â”€â”€ Security â”€â”€ */}
+        <SettingsCard
+          title={t('security')}
+          description={t('securityDescription')}
+        >
+          <FormInput
+            label={t('websiteWebhookSecret')}
+            name="webhookSecret"
+            value={settings.webhookSecret}
+            onChange={set('webhookSecret')}
+            placeholder={settings.webhookSecret === MASK ? MASK : t('webhookSecretPlaceholder')}
+            masked
+            hint={t('webhookSecretHint')}
+          />
+          <div className="bg-slate-50 rounded-lg px-4 py-3 text-xs text-slate-600 border border-slate-200">
+            <p className="font-semibold mb-1">{t('websiteWebhookEndpoint')}</p>
+            <code className="font-mono">{typeof window !== 'undefined' ? window.location.origin : 'https://yourdomain.com'}/api/webhooks/website</code>
+            <p className="mt-2">{t('postJsonHeader')} <code className="font-mono">x-webhook-secret: &lt;your-secret&gt;</code></p>
+          </div>
+          <p className="text-xs text-slate-400">
+            {t('securityTodo')}
+          </p>
+        </SettingsCard>
+
+        {/* â”€â”€ Quick links â”€â”€ */}
+        <div className="grid grid-cols-2 gap-4">
+          <a
+            href="/settings/branches"
+            className="block bg-white border border-slate-200 rounded-xl px-5 py-4 hover:border-indigo-300 hover:bg-indigo-50 transition-colors"
+          >
+            <div className="text-lg mb-1">ðŸ¢</div>
+            <div className="font-semibold text-slate-900 text-sm">{t('branchManager')}</div>
+            <div className="text-xs text-slate-500 mt-0.5">{t('branchManagerDescription')}</div>
+          </a>
+          <a
+            href="/settings/routing"
+            className="block bg-white border border-slate-200 rounded-xl px-5 py-4 hover:border-indigo-300 hover:bg-indigo-50 transition-colors"
+          >
+            <div className="text-lg mb-1">ðŸ”€</div>
+            <div className="font-semibold text-slate-900 text-sm">{t('routingRules')}</div>
+            <div className="text-xs text-slate-500 mt-0.5">{t('routingRulesDescription')}</div>
+          </a>
+        </div>
+
+        {/* Save button */}
+        <div className="flex items-center gap-3 pt-2 pb-8">
+          <Button onClick={handleSave} loading={saving} size="lg">
+            {t('saveAllSettings')}
+          </Button>
+          <span className="text-xs text-slate-400">{t('changesTakeEffect')}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+==================================================
+FILE: app\settings\routing\page.tsx
+==================================================
+// app/settings/routing/page.tsx
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import Button from '@/components/ui/Button';
+import FormInput from '@/components/ui/FormInput';
+import Select from '@/components/ui/Select';
+import ToastContainer, { useToast } from '@/components/ui/ToastContainer';
+import { useI18n } from '@/lib/i18n/useI18n';
+
+interface Branch { id: string; name: string; arboxBranchId: string; isActive: boolean; }
+interface RoutingRule {
+  id: string;
+  name: string;
+  priority: number;
+  field: string;
+  operator: string;
+  value: string;
+  branchId: string;
+  isActive: boolean;
+  branch: Branch;
+  createdAt: string;
+}
+
+const EMPTY_FORM = {
+  name: '', priority: '0', field: 'campaign_name',
+  operator: 'contains', value: '', branchId: '', isActive: true,
+};
+
+export default function RoutingPage() {
+  const { toasts, addToast, removeToast } = useToast();
+  const { t } = useI18n();
+  const [rules, setRules] = useState<RoutingRule[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [showForm, setShowForm] = useState(false);
+  const [editing, setEditing] = useState<RoutingRule | null>(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+
+  const FIELD_OPTIONS = useMemo(() => [
+    { value: 'source',          label: t('sourceCampaignNameManualLabel') },
+    { value: 'campaign_name',   label: t('campaignName') },
+    { value: 'form_name',       label: t('formName') },
+    { value: 'city',            label: t('city') },
+    { value: 'selected_branch', label: t('selectedBranchUserInput') },
+  ], [t]);
+
+  const OPERATOR_OPTIONS = useMemo(() => [
+    { value: 'equals',      label: t('equalsExactMatch') },
+    { value: 'contains',    label: t('contains') },
+    { value: 'starts_with', label: t('startsWith') },
+    { value: 'regex',       label: t('regex') },
+  ], [t]);
+
+  const fetchAll = () => {
+    setLoading(true);
+    Promise.all([
+      fetch('/api/routing-rules').then(r => r.json()),
+      fetch('/api/branches').then(r => r.json()),
+    ]).then(([rulesData, branchData]) => {
+      setRules(rulesData.data ?? []);
+      setBranches(branchData.data ?? []);
+      setLoading(false);
+    }).catch(() => setLoading(false));
+  };
+
+  useEffect(() => { fetchAll(); }, []);
+
+  const branchOptions = branches
+    .filter(b => b.isActive)
+    .map(b => ({ value: b.id, label: `${b.name} (${b.arboxBranchId})` }));
+
+  const set = (key: string) => (val: string) => setForm(f => ({ ...f, [key]: val }));
+
+  const openAdd = () => {
+    setEditing(null);
+    setForm({ ...EMPTY_FORM, branchId: branchOptions[0]?.value ?? '' });
+    setShowForm(true);
+  };
+
+  const openEdit = (r: RoutingRule) => {
+    setEditing(r);
+    setForm({
+      name: r.name,
+      priority: String(r.priority),
+      field: r.field,
+      operator: r.operator,
+      value: r.value,
+      branchId: r.branchId,
+      isActive: r.isActive,
+    });
+    setShowForm(true);
+  };
+
+  const handleSave = async () => {
+    if (!form.name || !form.value || !form.branchId) {
+      addToast(t('nameValueBranchRequired'), 'error');
+      return;
+    }
+    setSaving(true);
+    try {
+      const url = editing ? `/api/routing-rules/${editing.id}` : '/api/routing-rules';
+      const method = editing ? 'PUT' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(form),
+      });
+      const data = await res.json();
+      if (data.success) {
+        addToast(editing ? t('ruleUpdated') : t('ruleAdded'), 'success');
+        setShowForm(false);
+        fetchAll();
+      } else {
+        addToast(data.error || t('failedToSaveRule'), 'error');
+      }
+    } catch {
+      addToast(t('networkError'), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDelete = async (id: string, name: string) => {
+    if (!confirm(t('deleteRuleConfirm', { name }))) return;
+    await fetch(`/api/routing-rules/${id}`, { method: 'DELETE' });
+    addToast(t('ruleDeleted'), 'info');
+    fetchAll();
+  };
+
+  const handleToggle = async (r: RoutingRule) => {
+    await fetch(`/api/routing-rules/${r.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ isActive: !r.isActive }),
+    });
+    fetchAll();
+  };
+
+  return (
+    <div className="p-8 max-w-4xl">
+      <ToastContainer toasts={toasts} removeToast={removeToast} />
+
+      <div className="mb-6">
+        <Link href="/settings" className="text-sm text-slate-500 hover:text-slate-700">{t('backToSettings')}</Link>
+        <div className="flex items-center justify-between mt-3">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900">{t('routingRules')}</h1>
+            <p className="text-slate-500 text-sm mt-0.5">
+              {t('routingRulesDescriptionLong')}
+            </p>
+          </div>
+          <Button onClick={openAdd} size="sm" disabled={branches.length === 0}>
+            {t('addRule')}
+          </Button>
+        </div>
+        {branches.length === 0 && !loading && (
+          <div className="mt-3 text-sm text-amber-600 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2">
+            {t('needBranchesBeforeRules')}{' '}
+            <Link href="/settings/branches" className="underline">{t('addBranches')}</Link>
+          </div>
+        )}
+      </div>
+
+      {/* How it works info */}
+      <div className="bg-blue-50 border border-blue-200 rounded-xl px-5 py-4 mb-5 text-sm text-blue-800">
+        <p className="font-semibold mb-1">{t('howRoutingWorks')}</p>
+        <p>{t('howRoutingWorksDescription')}</p>
+        <p className="mt-2 font-mono text-xs bg-blue-100 rounded px-2 py-1 inline-block">
+          {t('routingFormula')}
+        </p>
+      </div>
+
+      {/* Add/Edit form */}
+      {showForm && (
+        <div className="bg-white border border-indigo-200 rounded-xl mb-5 shadow-sm">
+          <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+            <h2 className="font-semibold text-slate-900">{editing ? t('editRule') : t('addRule')}</h2>
+            <button onClick={() => setShowForm(false)} className="text-slate-400 hover:text-slate-600">âœ•</button>
+          </div>
+          <div className="px-5 py-4 space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <FormInput
+                label={t('ruleName')}
+                name="name"
+                value={form.name}
+                onChange={set('name')}
+                placeholder="Tel Aviv Campaign"
+                required
+              />
+              <FormInput
+                label={t('priority')}
+                name="priority"
+                type="number"
+                value={form.priority}
+                onChange={set('priority')}
+                hint={t('priorityHint')}
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-4">
+              <Select
+                label={t('field')}
+                name="field"
+                value={form.field}
+                onChange={set('field')}
+                options={FIELD_OPTIONS}
+              />
+              <Select
+                label={t('operator')}
+                name="operator"
+                value={form.operator}
+                onChange={set('operator')}
+                options={OPERATOR_OPTIONS}
+              />
+              <FormInput
+                label={t('value')}
+                name="value"
+                value={form.value}
+                onChange={set('value')}
+                placeholder="Tel Aviv"
+                required
+                hint={form.operator === 'regex' ? t('regexHint') : t('caseInsensitiveHint')}
+              />
+            </div>
+
+            {branchOptions.length > 0 && (
+              <Select
+                label={t('targetBranch')}
+                name="branchId"
+                value={form.branchId}
+                onChange={set('branchId')}
+                options={branchOptions}
+                required
+              />
+            )}
+
+            <div className="flex items-center gap-2">
+              <input
+                id="ruleActive"
+                type="checkbox"
+                checked={form.isActive}
+                onChange={e => setForm(f => ({ ...f, isActive: e.target.checked }))}
+                className="w-4 h-4 accent-indigo-600"
+              />
+              <label htmlFor="ruleActive" className="text-sm text-slate-700">{t('active')}</label>
+            </div>
+
+            {/* Live preview */}
+            {form.field && form.operator && form.value && (
+              <div className="bg-slate-50 rounded-lg px-4 py-3 text-xs text-slate-600 border border-slate-200 font-mono">
+                IF lead.{form.field} {form.operator} &quot;{form.value}&quot; â†’{' '}
+                {branchOptions.find(b => b.value === form.branchId)?.label ?? t('noBranchSelected')}
+              </div>
+            )}
+
+            <div className="flex gap-3 pt-1">
+              <Button onClick={handleSave} loading={saving} size="sm">
+                {editing ? t('updateRule') : t('addRule')}
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => setShowForm(false)} disabled={saving}>
+                {t('cancel')}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Rules list */}
+      <div className="bg-white rounded-xl border border-slate-200">
+        {loading ? (
+          <div className="py-12 text-center text-slate-400 text-sm">{t('loadingRules')}</div>
+        ) : rules.length === 0 ? (
+          <div className="py-12 text-center">
+            <p className="text-slate-400 text-sm mb-3">{t('noRoutingRulesYet')}</p>
+            {branches.length > 0 && <Button onClick={openAdd} size="sm">{t('addFirstRule')}</Button>}
+          </div>
+        ) : (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-slate-100">
+                {[t('priority'), t('name'), t('condition'), t('targetBranch'), t('status'), t('actions')].map(h => (
+                  <th key={h} className="text-left px-4 py-3 text-xs font-medium text-slate-500 uppercase tracking-wide whitespace-nowrap">
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-50">
+              {rules.map(rule => (
+                <tr key={rule.id} className={`hover:bg-slate-50 ${!rule.isActive ? 'opacity-50' : ''}`}>
+                  <td className="px-4 py-3 font-mono text-slate-600 font-bold">{rule.priority}</td>
+                  <td className="px-4 py-3 font-medium text-slate-900">{rule.name}</td>
+                  <td className="px-4 py-3">
+                    <code className="text-xs bg-slate-100 text-slate-700 px-2 py-1 rounded font-mono">
+                      {rule.field} {rule.operator} &quot;{rule.value}&quot;
+                    </code>
+                  </td>
+                  <td className="px-4 py-3 text-slate-600">
+                    <div>{rule.branch?.name}</div>
+                    <div className="text-xs text-slate-400 font-mono">{rule.branch?.arboxBranchId}</div>
+                  </td>
+                  <td className="px-4 py-3">
+                    <button
+                      onClick={() => handleToggle(rule)}
+                      className={`text-xs px-2 py-0.5 rounded-full font-medium border transition-colors ${
+                        rule.isActive
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                          : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {rule.isActive ? t('active') : t('inactive')}
+                    </button>
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => openEdit(rule)}
+                        className="text-xs text-indigo-600 hover:text-indigo-700 border border-indigo-200 px-2 py-1 rounded"
+                      >
+                        {t('edit')}
+                      </button>
+                      <button
+                        onClick={() => handleDelete(rule.id, rule.name)}
+                        className="text-xs text-red-500 hover:text-red-700 border border-red-200 px-2 py-1 rounded"
+                      >
+                        {t('delete')}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
+==================================================
+FILE: lib\db\index.ts
+==================================================
+// lib/db/index.ts
+// Lightweight JSON-file-backed store. Drop-in for Prisma in this environment.
+
+import path from 'path';
+import fs from 'fs';
+
+const DB_PATH = path.join(process.cwd(), 'dev.db.json');
+
+export interface LeadRow {
+  id: string; fullName: string; firstName: string; lastName: string;
+  phone: string; email: string; source: string; campaignId: string;
+  campaignName: string; formId: string; formName: string; city: string;
+  selectedBranch: string; resolvedBranchId: string; resolvedBranchName: string;
+  message: string; status: string; errorMessage: string; arboxResponse: string;
+  rawPayload: string; createdAt: string; updatedAt: string;
+}
+export interface BranchRow {
+  id: string; name: string; arboxBranchId: string; isActive: boolean;
+  createdAt: string; updatedAt: string;
+}
+export interface RuleRow {
+  id: string; name: string; priority: number; field: string; operator: string;
+  value: string; branchId: string; isActive: boolean; createdAt: string; updatedAt: string;
+}
+export interface SettingRow {
+  id: string; key: string; value: string; isSecret: boolean; createdAt: string; updatedAt: string;
+}
+export interface EventRow {
+  id: string; leadId: string; step: string; status: string;
+  message: string; metadata: string; createdAt: string;
+}
+
+interface Store {
+  leads: LeadRow[];
+  branches: BranchRow[];
+  routingRules: RuleRow[];
+  appSettings: SettingRow[];
+  leadEventLogs: EventRow[];
+}
+
+// Special filter operators
+type InFilter = { in: string[] };
+type GteFilter = { gte: Date };
+
+interface LeadWhere {
+  id?: string; fullName?: string; firstName?: string; lastName?: string;
+  phone?: string; email?: string; source?: string; campaignId?: string;
+  campaignName?: string; formId?: string; formName?: string; city?: string;
+  selectedBranch?: string; resolvedBranchId?: string; resolvedBranchName?: string;
+  message?: string; status?: string | InFilter; errorMessage?: string;
+  arboxResponse?: string; rawPayload?: string;
+  createdAt?: string | GteFilter; updatedAt?: string;
+  OR?: Array<Partial<LeadRow>>;
+}
+
+function loadStore(): Store {
+  try {
+    if (fs.existsSync(DB_PATH)) return JSON.parse(fs.readFileSync(DB_PATH, 'utf-8'));
+  } catch { /* ignore */ }
+  return { leads: [], branches: [], routingRules: [], appSettings: [], leadEventLogs: [] };
+}
+
+let store: Store = loadStore();
+
+function save() {
+  try { fs.writeFileSync(DB_PATH, JSON.stringify(store, null, 2)); }
+  catch { /* ignore */ }
+}
+
+function cuid() {
+  return `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+function now() { return new Date().toISOString(); }
+
+function matchLeadWhere(r: LeadRow, where: LeadWhere): boolean {
+  if (where.OR) {
+    if (!where.OR.some(cond => Object.entries(cond).every(([k, v]) => r[k as keyof LeadRow] === v))) return false;
+  }
+  for (const [k, v] of Object.entries(where)) {
+    if (k === 'OR') continue;
+    if (v === undefined) continue;
+    const rowVal = r[k as keyof LeadRow];
+    if (typeof v === 'object' && v !== null && 'in' in v) {
+      if (!(v as InFilter).in.includes(String(rowVal))) return false;
+    } else if (typeof v === 'object' && v !== null && 'gte' in v) {
+      if (new Date(String(rowVal)) < (v as GteFilter).gte) return false;
+    } else {
+      if (rowVal !== v) return false;
+    }
+  }
+  return true;
+}
+
+export const prisma = {
+  lead: {
+    create(data: Omit<LeadRow, 'id' | 'createdAt' | 'updatedAt'>): LeadRow {
+      const row: LeadRow = { ...data, id: cuid(), createdAt: now(), updatedAt: now() };
+      store.leads.push(row);
+      save();
+      return row;
+    },
+    findUnique({ id }: { id: string }): (LeadRow & { events: EventRow[] }) | null {
+      const l = store.leads.find(r => r.id === id) ?? null;
+      if (!l) return null;
+      return { ...l, events: store.leadEventLogs.filter(e => e.leadId === id).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) };
+    },
+    findFirst(opts: { where?: LeadWhere; select?: Partial<Record<keyof LeadRow, boolean>> }): LeadRow | null {
+      return prisma.lead.findMany({ ...opts, take: 1 })[0] ?? null;
+    },
+    findMany(opts?: {
+      where?: LeadWhere;
+      orderBy?: { createdAt?: 'asc' | 'desc' };
+      skip?: number;
+      take?: number;
+      select?: Partial<Record<keyof LeadRow, boolean>>;
+    }): LeadRow[] {
+      let rows = [...store.leads];
+      if (opts?.where) rows = rows.filter(r => matchLeadWhere(r, opts.where!));
+      rows.sort((a, b) => opts?.orderBy?.createdAt === 'asc'
+        ? a.createdAt.localeCompare(b.createdAt)
+        : b.createdAt.localeCompare(a.createdAt));
+      const skip = opts?.skip ?? 0;
+      rows = rows.slice(skip, skip + (opts?.take ?? rows.length));
+      if (opts?.select) {
+        const keys = Object.keys(opts.select) as (keyof LeadRow)[];
+        return rows.map(r => Object.fromEntries(keys.map(k => [k, r[k]])) as unknown as LeadRow);
+      }
+      return rows;
+    },
+    count(opts?: { where?: Partial<LeadRow> }): number {
+      if (!opts?.where) return store.leads.length;
+      return store.leads.filter(r =>
+        Object.entries(opts.where!).every(([k, v]) => r[k as keyof LeadRow] === v)
+      ).length;
+    },
+    update({ id }: { id: string }, data: Partial<LeadRow>): LeadRow {
+      const idx = store.leads.findIndex(r => r.id === id);
+      if (idx === -1) throw new Error(`Lead ${id} not found`);
+      store.leads[idx] = { ...store.leads[idx], ...data, updatedAt: now() };
+      save();
+      return store.leads[idx];
+    },
+  },
+
+  branch: {
+    create(data: Omit<BranchRow, 'id' | 'createdAt' | 'updatedAt'>): BranchRow {
+      const row: BranchRow = { ...data, id: cuid(), createdAt: now(), updatedAt: now() };
+      store.branches.push(row);
+      save();
+      return row;
+    },
+    findMany(opts?: { where?: Partial<BranchRow>; orderBy?: { name?: 'asc'; createdAt?: 'asc' } }): BranchRow[] {
+      let rows = [...store.branches];
+      if (opts?.where) rows = rows.filter(r => Object.entries(opts.where!).every(([k, v]) => r[k as keyof BranchRow] === v));
+      if (opts?.orderBy?.name) rows.sort((a, b) => a.name.localeCompare(b.name));
+      if (opts?.orderBy?.createdAt) rows.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      return rows;
+    },
+    findUnique({ id }: { id: string }): BranchRow | null {
+      return store.branches.find(r => r.id === id) ?? null;
+    },
+    findFirst(opts?: { where?: Partial<BranchRow>; orderBy?: { createdAt?: 'asc' } }): BranchRow | null {
+      let rows = [...store.branches];
+      if (opts?.where) rows = rows.filter(r => Object.entries(opts.where!).every(([k, v]) => r[k as keyof BranchRow] === v));
+      if (opts?.orderBy?.createdAt) rows.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      return rows[0] ?? null;
+    },
+    update({ id }: { id: string }, data: Partial<BranchRow>): BranchRow {
+      const idx = store.branches.findIndex(r => r.id === id);
+      if (idx === -1) throw new Error(`Branch ${id} not found`);
+      store.branches[idx] = { ...store.branches[idx], ...data, updatedAt: now() };
+      save();
+      return store.branches[idx];
+    },
+    delete({ id }: { id: string }): void {
+      store.branches = store.branches.filter(r => r.id !== id);
+      save();
+    },
+  },
+
+  routingRule: {
+    create(data: Omit<RuleRow, 'id' | 'createdAt' | 'updatedAt'>): RuleRow & { branch: BranchRow | null } {
+      const row: RuleRow = { ...data, id: cuid(), createdAt: now(), updatedAt: now() };
+      store.routingRules.push(row);
+      save();
+      return { ...row, branch: prisma.branch.findUnique({ id: row.branchId }) };
+    },
+    findMany(opts?: {
+      where?: Partial<RuleRow>;
+      include?: { branch?: boolean };
+      orderBy?: { priority?: 'desc' };
+    }): (RuleRow & { branch?: BranchRow | null })[] {
+      let rows = [...store.routingRules];
+      if (opts?.where) rows = rows.filter(r => Object.entries(opts.where!).every(([k, v]) => r[k as keyof RuleRow] === v));
+      if (opts?.orderBy?.priority === 'desc') rows.sort((a, b) => b.priority - a.priority);
+      if (opts?.include?.branch) return rows.map(r => ({ ...r, branch: prisma.branch.findUnique({ id: r.branchId }) }));
+      return rows;
+    },
+    update({ id }: { id: string }, data: Partial<RuleRow>): RuleRow & { branch: BranchRow | null } {
+      const idx = store.routingRules.findIndex(r => r.id === id);
+      if (idx === -1) throw new Error(`Rule ${id} not found`);
+      store.routingRules[idx] = { ...store.routingRules[idx], ...data, updatedAt: now() };
+      save();
+      return { ...store.routingRules[idx], branch: prisma.branch.findUnique({ id: store.routingRules[idx].branchId }) };
+    },
+    delete({ id }: { id: string }): void {
+      store.routingRules = store.routingRules.filter(r => r.id !== id);
+      save();
+    },
+  },
+
+  appSetting: {
+    findMany(): SettingRow[] { return [...store.appSettings]; },
+    findUnique({ key }: { key: string }): SettingRow | null {
+      return store.appSettings.find(r => r.key === key) ?? null;
+    },
+    upsert(opts: {
+      where: { key: string };
+      update: Partial<SettingRow>;
+      create: Omit<SettingRow, 'id' | 'createdAt' | 'updatedAt'>;
+    }): SettingRow {
+      const idx = store.appSettings.findIndex(r => r.key === opts.where.key);
+      if (idx >= 0) {
+        store.appSettings[idx] = { ...store.appSettings[idx], ...opts.update, updatedAt: now() };
+        save();
+        return store.appSettings[idx];
+      }
+      const row: SettingRow = { ...opts.create, id: cuid(), createdAt: now(), updatedAt: now() };
+      store.appSettings.push(row);
+      save();
+      return row;
+    },
+  },
+
+  leadEventLog: {
+    create(data: Omit<EventRow, 'id' | 'createdAt'>): EventRow {
+      const row: EventRow = { ...data, id: cuid(), createdAt: now() };
+      store.leadEventLogs.push(row);
+      save();
+      return row;
+    },
+  },
+
+  $queryRaw: async () => [{ 1: 1 }],
+  _reload() { store = loadStore(); },
+};
+
+
+==================================================
+FILE: lib\i18n\translations.ts
+==================================================
+// lib/i18n/translations.ts
+
+export type Language = 'en' | 'he';
+
+export const LANGUAGE_LABELS: Record<Language, string> = {
+  en: 'English',
+  he: '×¢×‘×¨×™×ª',
+};
+
+export const LANGUAGE_DIRECTIONS: Record<Language, 'ltr' | 'rtl'> = {
+  en: 'ltr',
+  he: 'rtl',
+};
+
+export const DEFAULT_LANGUAGE: Language = 'en';
+
+export const translations = {
+  en: {
+    appName: 'Arbox Leads',
+    appSubtitle: 'Lead Router',
+    versionLabel: 'V1 Â· Rule-based',
+
+    dashboard: 'Dashboard',
+    leads: 'Leads',
+    newLead: 'New Lead',
+    settings: 'Settings',
+    refresh: 'Refresh',
+    view: 'View',
+    viewAll: 'View all â†’',
+    loading: 'Loading...',
+    loadingStats: 'Loading stats...',
+    loadingLeads: 'Loading leads...',
+    loadingLead: 'Loading lead...',
+    loadingSettings: 'Loading settings...',
+    loadingBranches: 'Loading branches...',
+    loadingRules: 'Loading rules...',
+    cancel: 'Cancel',
+    save: 'Save',
+    edit: 'Edit',
+    delete: 'Delete',
+    active: 'Active',
+    inactive: 'Inactive',
+    actions: 'Actions',
+    status: 'Status',
+    source: 'Source',
+    date: 'Date',
+    created: 'Created',
+    updated: 'Updated',
+    error: 'Error',
+    none: 'â€”',
+    yes: 'Yes',
+    no: 'No',
+
+    leadRoutingOverview: 'Lead routing overview',
+    totalLeads: 'Total Leads',
+    sent: 'Sent',
+    failed: 'Failed',
+    duplicate: 'Duplicate',
+    invalid: 'Invalid',
+    pending: 'Pending',
+    recentLeads: 'Recent Leads',
+    noLeadsYet: 'No leads yet.',
+    submitFirstLead: 'Submit your first lead.',
+    failedLeadsNeedAttention: '{count} failed lead{plural} need attention',
+    invalidLeads: '{count} invalid lead{plural}',
+
+    total: 'total',
+    allStatuses: 'All Statuses',
+    allSources: 'All Sources',
+    clearFilters: 'Clear filters',
+    noLeadsFound: 'No leads found.',
+    addOneManually: 'Add one manually.',
+    retry: 'Retry',
+    retrySubmission: 'Retry Submission',
+    markInvalid: 'Mark Invalid',
+    markDuplicateShort: 'Mark Dup',
+    previous: 'Previous',
+    next: 'Next',
+    pageOf: 'Page {page} of {totalPages}',
+    leadResent: 'Lead resent successfully.',
+    retryFailed: 'Retry failed.',
+    markedAs: 'Marked as {status}.',
+
+    name: 'Name',
+    fullName: 'Full Name',
+    phone: 'Phone',
+    email: 'Email',
+    campaign: 'Campaign',
+    campaignName: 'Campaign Name',
+    form: 'Form',
+    formName: 'Form Name',
+    branch: 'Branch',
+    city: 'City',
+    message: 'Message',
+    selectedBranch: 'Selected Branch',
+    resolvedBranch: 'Resolved Branch',
+
+    backToLeads: 'â† Back to Leads',
+    backToSettings: 'â† Back to Settings',
+    leadInformation: 'Lead Information',
+    manualLeadDescription: 'Submit a lead manually. It will go through the same normalizer, validator, and routing pipeline.',
+    namePhoneEmailRequired: 'Name, phone, and email are required.',
+    leadSubmittedAndSent: 'Lead submitted and sent to Arbox.',
+    leadSavedWithStatus: 'Lead saved with status: {status}. {message}',
+    submissionFailed: 'Submission failed.',
+    networkErrorTryAgain: 'Network error. Please try again.',
+    includeCountryCode: 'Include country code',
+    usersOwnSelection: "User's own selection, if any",
+    optionalNotesPlaceholder: 'Optional notes or message from lead...',
+    submitLead: 'Submit Lead',
+    leadPipelineNote: 'This lead will be validated, checked for duplicates, routed to the correct Arbox location, and sent via the Arbox API.',
+
+    leadDetails: 'Lead Details',
+    arboxResponse: 'Arbox Response',
+    rawPayload: 'Raw Payload',
+    show: 'Show',
+    hide: 'Hide',
+    processingTimeline: 'Processing Timeline',
+    noEventsLogged: 'No events logged.',
+    leadNotFound: 'Lead not found.',
+    validation: 'Validation',
+    duplicateCheck: 'Duplicate Check',
+    routing: 'Routing',
+    arboxSubmission: 'Arbox Submission',
+    sheetsLog: 'Sheets Log',
+
+    settingsDescription: 'Configure API credentials, routing, branches, and security. All secrets are stored server-side only.',
+    languageSettings: 'Language Settings',
+    languageSettingsDescription: 'Choose the admin dashboard language. Hebrew uses right-to-left layout.',
+    appLanguage: 'App Language',
+    appLanguageHint: 'The UI changes immediately. Click â€œSave All Settingsâ€ to store this preference.',
+    english: 'English',
+    hebrew: 'Hebrew',
+
+    arboxApi: 'Arbox API',
+    arboxApiDescription: 'Connection settings for Arbox Public API v3. Use api-key authentication.',
+    apiBaseUrl: 'API Base URL',
+    apiBaseUrlHint: 'Base URL without trailing slash.',
+    authType: 'Auth Type',
+    bearerToken: 'Bearer Token (Authorization: Bearer <token>)',
+    apiKeyHeader: 'API Key Header (api-key)',
+    customHeaderName: 'Custom Header Name',
+    headerName: 'Header Name',
+    headerNameHint: 'The HTTP header name to send the API key in.',
+    apiKeyToken: 'API Key / Token',
+    apiKeyPlaceholder: 'Enter API key or token',
+    apiKeyHint: 'Masked after saving. Leave unchanged to keep current value.',
+    leadCreateEndpoint: 'Lead Create Endpoint',
+    arboxDefaultSourceId: 'Default Source ID',
+    arboxDefaultSourceIdHint: 'Optional. Get available values from GET /sources.',
+    arboxDefaultStatusId: 'Default Status ID',
+    arboxDefaultStatusIdHint: 'Optional. Get available values from GET /statuses.',
+    arboxDefaultAssigneeId: 'Default Assignee ID',
+    arboxDefaultAssigneeIdHint: 'Optional. Arbox user_id/team member who receives the lead.',
+    arboxAllowSms: 'Allow SMS',
+    arboxAllowEmail: 'Allow Email',
+    leadCreateEndpointHint: 'Path appended to the API Base URL. For Arbox Public API v3 use /leads.',
+    testConnection: 'Test Connection',
+    arboxTodo: 'Ready for Arbox Public API v3. Test Connection calls GET /statuses. Lead creation sends first_name, phone, location_id, source_id, status_id, assignee_id, campaign, and comment.',
+
+    facebookLeadAds: 'Facebook Lead Ads',
+    facebookLeadAdsDescription: 'Webhook settings for receiving leads from Meta Lead Ads.',
+    webhookUrl: 'Webhook URL',
+    verifyToken: 'Verify Token',
+    verifyTokenHint: 'Must match the verify token you enter in Meta for Developers â†’ Webhooks.',
+    appSecret: 'App Secret',
+    facebookAppSecretPlaceholder: 'Enter Facebook App Secret',
+    appSecretHint: 'Used to verify X-Hub-Signature-256 on incoming webhooks. Optional but recommended.',
+    pageId: 'Page ID',
+    formIdsComma: 'Form IDs (comma-separated)',
+    formIdsHint: 'Optional. If set, only these form IDs will be processed.',
+
+    googleSheetsLogging: 'Google Sheets Logging',
+    googleSheetsDescription: 'Optional audit log. Lead processing continues even if Sheets logging fails.',
+    enableGoogleSheets: 'Enable Google Sheets Logging',
+    disabled: 'Disabled',
+    enabled: 'Enabled',
+    spreadsheetId: 'Spreadsheet ID',
+    spreadsheetIdHint: 'From the URL: docs.google.com/spreadsheets/d/[ID]/edit',
+    sheetTabName: 'Sheet / Tab Name',
+    serviceAccountEmail: 'Service Account Email',
+    serviceAccountEmailHint: 'Share the spreadsheet with this email (Editor access).',
+    serviceAccountPrivateKey: 'Service Account Private Key',
+    privateKeyHint: 'Paste the private_key value from your service account JSON file.',
+    testSheetsConnection: 'Test Sheets Connection',
+    sheetsTodo: 'âš  TODO: Uncomment the Google Sheets client in lib/modules/sheets-logger.ts once credentials are confirmed.',
+
+    security: 'Security',
+    securityDescription: 'Webhook authentication for website form submissions.',
+    websiteWebhookSecret: 'Website Webhook Secret',
+    webhookSecretPlaceholder: 'Enter a strong random secret',
+    webhookSecretHint: 'Send this as the x-webhook-secret header when POSTing leads from your website.',
+    websiteWebhookEndpoint: 'Website Webhook Endpoint:',
+    postJsonHeader: 'POST JSON with header:',
+    securityTodo: 'TODO: Add encryption-at-rest for secrets stored in the database (AES-256-GCM recommended). TODO: Implement admin password protection for this settings page.',
+    branchManager: 'Branch Manager',
+    branchManagerDescription: 'Add, edit, and toggle Arbox locations/branches',
+    routingRules: 'Routing Rules',
+    routingRulesDescription: 'Configure which leads go to which branch',
+    saveAllSettings: 'Save All Settings',
+    settingsSaved: 'Settings saved successfully.',
+    failedToSaveSettings: 'Failed to save settings.',
+    networkErrorSavingSettings: 'Network error saving settings.',
+    testRequestFailed: 'Test request failed.',
+    changesTakeEffect: 'Changes take effect immediately.',
+
+    manageBranchesDescription: 'Manage Arbox locations/branches used for lead routing. The Arbox ID here is sent as location_id.',
+    addBranch: '+ Add Branch',
+    editBranch: 'Edit Branch',
+    branchName: 'Branch Name',
+    arboxBranchAccountId: 'Arbox Location ID',
+    arboxBranchIdHint: 'This is sent to Arbox as location_id. Get it from GET /locations.',
+    updateBranch: 'Update Branch',
+    noBranchesConfigured: 'No branches configured yet.',
+    addFirstBranch: 'Add your first branch',
+    arboxId: 'Arbox ID',
+    branchNameAndIdRequired: 'Branch name and Arbox Branch ID are required.',
+    branchUpdated: 'Branch updated.',
+    branchAdded: 'Branch added.',
+    failedToSaveBranch: 'Failed to save branch.',
+    networkError: 'Network error.',
+    deleteBranchConfirm: 'Delete branch "{name}"? This may break existing routing rules.',
+    branchDeleted: 'Branch deleted.',
+    failedToDelete: 'Failed to delete.',
+
+    routingRulesDescriptionLong: 'Rules are evaluated top-down by priority (highest first). First match wins.',
+    addRule: '+ Add Rule',
+    needBranchesBeforeRules: 'âš  You need to add branches before creating routing rules.',
+    addBranches: 'Add branches â†’',
+    howRoutingWorks: 'How routing works',
+    howRoutingWorksDescription: 'Each incoming lead is tested against active rules in priority order (highest priority first). The first matching rule determines the target Arbox branch. If no rule matches, the system uses the first active branch as a fallback.',
+    routingFormula: 'IF [field] [operator] [value] â†’ send to [branch]',
+    editRule: 'Edit Rule',
+    ruleName: 'Rule Name',
+    priority: 'Priority',
+    priorityHint: 'Higher number = evaluated first. Use 10, 20, 30...',
+    field: 'Field',
+    operator: 'Operator',
+    value: 'Value',
+    targetBranch: 'Target Branch',
+    regexHint: 'Regex pattern (case-insensitive)',
+    caseInsensitiveHint: 'Case-insensitive match',
+    noBranchSelected: 'no branch selected',
+    updateRule: 'Update Rule',
+    noRoutingRulesYet: 'No routing rules yet. All leads will go to the default branch.',
+    addFirstRule: 'Add first rule',
+    condition: 'Condition',
+    nameValueBranchRequired: 'Name, value, and target branch are required.',
+    ruleUpdated: 'Rule updated.',
+    ruleAdded: 'Rule added.',
+    failedToSaveRule: 'Failed to save rule.',
+    deleteRuleConfirm: 'Delete rule "{name}"?',
+    ruleDeleted: 'Rule deleted.',
+
+    sourceManual: 'Manual',
+    sourceFacebook: 'Facebook',
+    sourceWebsite: 'Website',
+    sourceLandingPage: 'Landing Page',
+    sourceUnknown: 'Unknown',
+    sourceCampaignNameManualLabel: 'Source (facebook/website/manual)',
+    selectedBranchUserInput: 'Selected Branch (user input)',
+    equalsExactMatch: 'Equals (exact match)',
+    contains: 'Contains',
+    startsWith: 'Starts With',
+    regex: 'Regex',
+  },
+  he: {
+    appName: '×œ×™×“×™× ×œ××¨×‘×•×§×¡',
+    appSubtitle: '× ×™×ª×•×‘ ×œ×™×“×™×',
+    versionLabel: '×’×¨×¡×” 1 Â· ×ž×‘×•×¡×¡ ×›×œ×œ×™×',
+
+    dashboard: '×œ×•×— ×‘×§×¨×”',
+    leads: '×œ×™×“×™×',
+    newLead: '×œ×™×“ ×—×“×©',
+    settings: '×”×’×“×¨×•×ª',
+    refresh: '×¨×¢× ×•×Ÿ',
+    view: '×¦×¤×™×™×”',
+    viewAll: '×¦×¤×” ×‘×”×›×•×œ â†',
+    loading: '×˜×•×¢×Ÿ...',
+    loadingStats: '×˜×•×¢×Ÿ × ×ª×•× ×™×...',
+    loadingLeads: '×˜×•×¢×Ÿ ×œ×™×“×™×...',
+    loadingLead: '×˜×•×¢×Ÿ ×œ×™×“...',
+    loadingSettings: '×˜×•×¢×Ÿ ×”×’×“×¨×•×ª...',
+    loadingBranches: '×˜×•×¢×Ÿ ×¡× ×™×¤×™×...',
+    loadingRules: '×˜×•×¢×Ÿ ×›×œ×œ×™×...',
+    cancel: '×‘×™×˜×•×œ',
+    save: '×©×ž×™×¨×”',
+    edit: '×¢×¨×™×›×”',
+    delete: '×ž×—×™×§×”',
+    active: '×¤×¢×™×œ',
+    inactive: '×œ× ×¤×¢×™×œ',
+    actions: '×¤×¢×•×œ×•×ª',
+    status: '×¡×˜×˜×•×¡',
+    source: '×ž×§×•×¨',
+    date: '×ª××¨×™×š',
+    created: '× ×•×¦×¨',
+    updated: '×¢×•×“×›×Ÿ',
+    error: '×©×’×™××”',
+    none: 'â€”',
+    yes: '×›×Ÿ',
+    no: '×œ×',
+
+    leadRoutingOverview: '×¡×§×™×¨×ª × ×™×ª×•×‘ ×œ×™×“×™×',
+    totalLeads: '×¡×”×´×› ×œ×™×“×™×',
+    sent: '× ×©×œ×—',
+    failed: '× ×›×©×œ',
+    duplicate: '×›×¤×•×œ',
+    invalid: '×œ× ×ª×§×™×Ÿ',
+    pending: '×‘×”×ž×ª× ×”',
+    recentLeads: '×œ×™×“×™× ××—×¨×•× ×™×',
+    noLeadsYet: '××™×Ÿ ×¢×“×™×™×Ÿ ×œ×™×“×™×.',
+    submitFirstLead: '×©×œ×— ××ª ×”×œ×™×“ ×”×¨××©×•×Ÿ.',
+    failedLeadsNeedAttention: '{count} ×œ×™×“×™× ×©× ×›×©×œ×• ×“×•×¨×©×™× ×˜×™×¤×•×œ',
+    invalidLeads: '{count} ×œ×™×“×™× ×œ× ×ª×§×™× ×™×',
+
+    total: '×‘×¡×š ×”×›×•×œ',
+    allStatuses: '×›×œ ×”×¡×˜×˜×•×¡×™×',
+    allSources: '×›×œ ×”×ž×§×•×¨×•×ª',
+    clearFilters: '× ×§×” ×ž×¡× × ×™×',
+    noLeadsFound: '×œ× × ×ž×¦××• ×œ×™×“×™×.',
+    addOneManually: '×”×•×¡×£ ×œ×™×“ ×™×“× ×™×ª.',
+    retry: '× ×¡×” ×©×•×‘',
+    retrySubmission: '×©×œ×™×—×” ×—×•×–×¨×ª',
+    markInvalid: '×¡×ž×Ÿ ×›×œ× ×ª×§×™×Ÿ',
+    markDuplicateShort: '×¡×ž×Ÿ ×›×›×¤×•×œ',
+    previous: '×”×§×•×“×',
+    next: '×”×‘×',
+    pageOf: '×¢×ž×•×“ {page} ×ž×ª×•×š {totalPages}',
+    leadResent: '×”×œ×™×“ × ×©×œ×— ×ž×—×“×© ×‘×”×¦×œ×—×”.',
+    retryFailed: '×”×©×œ×™×—×” ×”×—×•×–×¨×ª × ×›×©×œ×”.',
+    markedAs: '×¡×•×ž×Ÿ ×›Ö¾{status}.',
+
+    name: '×©×',
+    fullName: '×©× ×ž×œ×',
+    phone: '×˜×œ×¤×•×Ÿ',
+    email: '××™×ž×™×™×œ',
+    campaign: '×§×ž×¤×™×™×Ÿ',
+    campaignName: '×©× ×§×ž×¤×™×™×Ÿ',
+    form: '×˜×•×¤×¡',
+    formName: '×©× ×˜×•×¤×¡',
+    branch: '×¡× ×™×£',
+    city: '×¢×™×¨',
+    message: '×”×•×“×¢×”',
+    selectedBranch: '×¡× ×™×£ ×©× ×‘×—×¨',
+    resolvedBranch: '×¡× ×™×£ ×ž×©×•×™×š',
+
+    backToLeads: 'â†’ ×—×–×¨×” ×œ×œ×™×“×™×',
+    backToSettings: 'â†’ ×—×–×¨×” ×œ×”×’×“×¨×•×ª',
+    leadInformation: '×¤×¨×˜×™ ×”×œ×™×“',
+    manualLeadDescription: '×©×œ×™×—×” ×™×“× ×™×ª ×©×œ ×œ×™×“. ×”×œ×™×“ ×™×¢×‘×•×¨ ××ª ××•×ª×• ×ª×”×œ×™×š ×©×œ × ×¨×ž×•×œ, ××™×ž×•×ª, ×‘×“×™×§×ª ×›×¤×™×œ×•×™×•×ª ×•× ×™×ª×•×‘.',
+    namePhoneEmailRequired: '×©×, ×˜×œ×¤×•×Ÿ ×•××™×ž×™×™×œ ×”× ×©×“×•×ª ×—×•×‘×”.',
+    leadSubmittedAndSent: '×”×œ×™×“ × ×§×œ×˜ ×•× ×©×œ×— ×œ××¨×‘×•×§×¡.',
+    leadSavedWithStatus: '×”×œ×™×“ × ×©×ž×¨ ×‘×¡×˜×˜×•×¡: {status}. {message}',
+    submissionFailed: '×”×©×œ×™×—×” × ×›×©×œ×”.',
+    networkErrorTryAgain: '×©×’×™××ª ×¨×©×ª. × ×¡×” ×©×•×‘.',
+    includeCountryCode: '×›×•×œ×œ ×§×™×“×•×ž×ª ×ž×“×™× ×”',
+    usersOwnSelection: '×”×‘×—×™×¨×” ×©×œ ×”×ž×©×ª×ž×©, ×× ×§×™×™×ž×ª',
+    optionalNotesPlaceholder: '×”×¢×¨×•×ª ××• ×”×•×“×¢×” ×ž×”×œ×™×“ â€” ×œ× ×—×•×‘×”...',
+    submitLead: '×©×œ×— ×œ×™×“',
+    leadPipelineNote: '×”×œ×™×“ ×™×¢×‘×•×¨ ××™×ž×•×ª, ×‘×“×™×§×ª ×›×¤×™×œ×•×™×•×ª, × ×™×ª×•×‘ ×œ×ž×™×§×•× ××¨×‘×•×§×¡ ×”×ž×ª××™× ×•×©×œ×™×—×” ×“×¨×š ×”Ö¾API ×©×œ ××¨×‘×•×§×¡.',
+
+    leadDetails: '×¤×¨×˜×™ ×”×œ×™×“',
+    arboxResponse: '×ª×’×•×‘×” ×ž××¨×‘×•×§×¡',
+    rawPayload: '× ×ª×•× ×™× ×’×•×œ×ž×™×™×',
+    show: '×”×¦×’',
+    hide: '×”×¡×ª×¨',
+    processingTimeline: '×¦×™×¨ ×–×ž×Ÿ ×¢×™×‘×•×“',
+    noEventsLogged: '×œ× × ×¨×©×ž×• ××™×¨×•×¢×™×.',
+    leadNotFound: '×”×œ×™×“ ×œ× × ×ž×¦×.',
+    validation: '××™×ž×•×ª × ×ª×•× ×™×',
+    duplicateCheck: '×‘×“×™×§×ª ×›×¤×™×œ×•×ª',
+    routing: '× ×™×ª×•×‘',
+    arboxSubmission: '×©×œ×™×—×” ×œ××¨×‘×•×§×¡',
+    sheetsLog: '×¨×™×©×•× ×œÖ¾Google Sheets',
+
+    settingsDescription: '×”×’×“×¨×ª ×¤×¨×˜×™ API, × ×™×ª×•×‘, ×¡× ×™×¤×™× ×•××‘×˜×—×”. ×›×œ ×”×¡×•×“×•×ª × ×©×ž×¨×™× ×‘×¦×“ ×”×©×¨×ª ×‘×œ×‘×“.',
+    languageSettings: '×”×’×“×¨×•×ª ×©×¤×”',
+    languageSettingsDescription: '×‘×—×¨ ××ª ×©×¤×ª ×œ×•×— ×”× ×™×”×•×œ. ×¢×‘×¨×™×ª ×ž×•×¦×’×ª ×ž×™×ž×™×Ÿ ×œ×©×ž××œ.',
+    appLanguage: '×©×¤×ª ×”×ž×¢×¨×›×ª',
+    appLanguageHint: '×”×ž×ž×©×§ ×ž×©×ª× ×” ×ž×™×“. ×œ×—×¥ ×¢×œ â€ž×©×ž×•×¨ ××ª ×›×œ ×”×”×’×“×¨×•×ªâ€ ×›×“×™ ×œ×©×ž×•×¨ ××ª ×”×”×¢×“×¤×”.',
+    english: 'English',
+    hebrew: '×¢×‘×¨×™×ª',
+
+    arboxApi: 'API ×©×œ ××¨×‘×•×§×¡',
+    arboxApiDescription: '×”×’×“×¨×•×ª ×—×™×‘×•×¨ ×œÖ¾Arbox Public API v3. ×™×© ×œ×”×©×ª×ž×© ×‘××™×ž×•×ª api-key.',
+    apiBaseUrl: '×›×ª×•×‘×ª ×‘×¡×™×¡ ×©×œ ×”Ö¾API',
+    apiBaseUrlHint: '×›×ª×•×‘×ª ×‘×¡×™×¡ ×œ×œ× ×œ×•×›×¡×Ÿ ×‘×¡×•×£.',
+    authType: '×¡×•×’ ××™×ž×•×ª',
+    bearerToken: 'Bearer Token (Authorization: Bearer <token>)',
+    apiKeyHeader: '×›×•×ª×¨×ª API Key (api-key)',
+    customHeaderName: '×©× ×›×•×ª×¨×ª ×ž×•×ª×× ××™×©×™×ª',
+    headerName: '×©× ×”×›×•×ª×¨×ª',
+    headerNameHint: '×©× ×›×•×ª×¨×ª ×”Ö¾HTTP ×©×‘×” ×™×™×©×œ×— ×ž×¤×ª×— ×”Ö¾API.',
+    apiKeyToken: '×ž×¤×ª×— API / ×˜×•×§×Ÿ',
+    apiKeyPlaceholder: '×”×–×Ÿ ×ž×¤×ª×— API ××• ×˜×•×§×Ÿ',
+    apiKeyHint: '×™×•×¡×ª×¨ ×œ××—×¨ ×©×ž×™×¨×”. ×”×©××¨ ×œ×œ× ×©×™× ×•×™ ×›×“×™ ×œ×©×ž×•×¨ ××ª ×”×¢×¨×š ×”×§×™×™×.',
+    leadCreateEndpoint: '× ×ª×™×‘ ×™×¦×™×¨×ª ×œ×™×“',
+    arboxDefaultSourceId: '×ž×–×”×” ×ž×§×•×¨ ×‘×¨×™×¨×ª ×ž×—×“×œ',
+    arboxDefaultSourceIdHint: '××•×¤×¦×™×•× ×œ×™. ×§×‘×œ ×¢×¨×›×™× ×–×ž×™× ×™× ×žÖ¾GET /sources.',
+    arboxDefaultStatusId: '×ž×–×”×” ×¡×˜×˜×•×¡ ×‘×¨×™×¨×ª ×ž×—×“×œ',
+    arboxDefaultStatusIdHint: '××•×¤×¦×™×•× ×œ×™. ×§×‘×œ ×¢×¨×›×™× ×–×ž×™× ×™× ×žÖ¾GET /statuses.',
+    arboxDefaultAssigneeId: '×ž×–×”×” ××—×¨××™ ×‘×¨×™×¨×ª ×ž×—×“×œ',
+    arboxDefaultAssigneeIdHint: '××•×¤×¦×™×•× ×œ×™. user_id ×©×œ ××™×© ×”×¦×•×•×ª ×‘××¨×‘×•×§×¡ ×©×ž×§×‘×œ ××ª ×”×œ×™×“.',
+    arboxAllowSms: '××™×©×•×¨ SMS',
+    arboxAllowEmail: '××™×©×•×¨ ××™×ž×™×™×œ',
+    leadCreateEndpointHint: '× ×ª×™×‘ ×©×ž×ª×•×•×¡×£ ×œ×›×ª×•×‘×ª ×”×‘×¡×™×¡ ×©×œ ×”Ö¾API. ×¢×‘×•×¨ Arbox Public API v3 ×™×© ×œ×”×©×ª×ž×© ×‘Ö¾/leads.',
+    testConnection: '×‘×“×™×§×ª ×—×™×‘×•×¨',
+    arboxTodo: '×ž×•×›×Ÿ ×œÖ¾Arbox Public API v3. ×‘×“×™×§×ª ×”×—×™×‘×•×¨ ×§×•×¨××ª ×œÖ¾GET /statuses. ×™×¦×™×¨×ª ×œ×™×“ ×©×•×œ×—×ª first_name, phone, location_id, source_id, status_id, assignee_id, campaign ×•Ö¾comment.',
+
+    facebookLeadAds: 'Facebook Lead Ads',
+    facebookLeadAdsDescription: '×”×’×“×¨×•×ª Webhook ×œ×§×‘×œ×ª ×œ×™×“×™× ×žÖ¾Meta Lead Ads.',
+    webhookUrl: '×›×ª×•×‘×ª Webhook',
+    verifyToken: 'Verify Token',
+    verifyTokenHint: '×—×™×™×‘ ×œ×”×ª××™× ×œÖ¾Verify Token ×©×ª×–×™×Ÿ ×‘Ö¾Meta for Developers â†’ Webhooks.',
+    appSecret: 'App Secret',
+    facebookAppSecretPlaceholder: '×”×–×Ÿ Facebook App Secret',
+    appSecretHint: '×ž×©×ž×© ×œ××™×ž×•×ª X-Hub-Signature-256 ×‘Ö¾webhooks × ×›× ×¡×™×. ××•×¤×¦×™×•× ×œ×™ ××š ×ž×•×ž×œ×¥.',
+    pageId: 'Page ID',
+    formIdsComma: '×ž×–×”×™ ×˜×¤×¡×™× (×ž×•×¤×¨×“×™× ×‘×¤×¡×™×§×™×)',
+    formIdsHint: '××•×¤×¦×™×•× ×œ×™. ×× ×”×•×’×“×¨, ×™×¢×•×‘×“×• ×¨×§ ×”×˜×¤×¡×™× ×”××œ×•.',
+
+    googleSheetsLogging: '×¨×™×©×•× ×œÖ¾Google Sheets',
+    googleSheetsDescription: '×™×•×ž×Ÿ ×‘×§×¨×” ××•×¤×¦×™×•× ×œ×™. ×¢×™×‘×•×“ ×”×œ×™×“ ×ž×ž×©×™×š ×’× ×× ×”×¨×™×©×•× ×œÖ¾Sheets × ×›×©×œ.',
+    enableGoogleSheets: '×”×¤×¢×œ ×¨×™×©×•× ×œÖ¾Google Sheets',
+    disabled: '×›×‘×•×™',
+    enabled: '×¤×¢×™×œ',
+    spreadsheetId: '×ž×–×”×” ×’×™×œ×™×•×Ÿ',
+    spreadsheetIdHint: '×ž×ª×•×š ×”×›×ª×•×‘×ª: docs.google.com/spreadsheets/d/[ID]/edit',
+    sheetTabName: '×©× ×’×™×œ×™×•×Ÿ / ×œ×©×•× ×™×ª',
+    serviceAccountEmail: '××™×ž×™×™×œ Service Account',
+    serviceAccountEmailHint: '×©×ª×£ ××ª ×”×’×™×œ×™×•×Ÿ ×¢× ×”××™×ž×™×™×œ ×”×–×” ×‘×”×¨×©××ª ×¢×¨×™×›×”.',
+    serviceAccountPrivateKey: '×ž×¤×ª×— ×¤×¨×˜×™ ×©×œ Service Account',
+    privateKeyHint: '×”×“×‘×§ ××ª ×¢×¨×š private_key ×ž×§×•×‘×¥ ×”Ö¾JSON ×©×œ ×”Ö¾Service Account.',
+    testSheetsConnection: '×‘×“×™×§×ª ×—×™×‘×•×¨ ×œÖ¾Sheets',
+    sheetsTodo: 'âš  TODO: ×™×© ×œ×”×¤×¢×™×œ ××ª ×œ×§×•×— Google Sheets ×‘×§×•×‘×¥ lib/modules/sheets-logger.ts ×œ××—×¨ ××™×©×•×¨ ×¤×¨×˜×™ ×”×’×™×©×”.',
+
+    security: '××‘×˜×—×”',
+    securityDescription: '××™×ž×•×ª Webhook ×œ×©×œ×™×—×ª ×˜×¤×¡×™× ×ž×”××ª×¨.',
+    websiteWebhookSecret: '×¡×•×“ Webhook ×©×œ ×”××ª×¨',
+    webhookSecretPlaceholder: '×”×–×Ÿ ×¡×•×“ ××§×¨××™ ×•×—×–×§',
+    webhookSecretHint: '×©×œ×— ×¢×¨×š ×–×” ×‘×›×•×ª×¨×ª x-webhook-secret ×‘×¢×ª ×©×œ×™×—×ª ×œ×™×“×™× ×ž×”××ª×¨.',
+    websiteWebhookEndpoint: '× ×§×•×“×ª ×§×¦×” ×œÖ¾Webhook ×ž×”××ª×¨:',
+    postJsonHeader: '×©×œ×™×—×ª POST JSON ×¢× ×”×›×•×ª×¨×ª:',
+    securityTodo: 'TODO: ×œ×”×•×¡×™×£ ×”×¦×¤× ×” ×‘×ž× ×•×—×” ×œ×¡×•×“×•×ª ×”× ×©×ž×¨×™× ×‘×ž×¡×“ ×”× ×ª×•× ×™× (×ž×•×ž×œ×¥ AES-256-GCM). TODO: ×œ×”×•×¡×™×£ ×”×’× ×ª ×¡×™×¡×ž×ª ×ž× ×”×œ ×œ×¢×ž×•×“ ×”×”×’×“×¨×•×ª.',
+    branchManager: '× ×™×”×•×œ ×¡× ×™×¤×™×',
+    branchManagerDescription: '×”×•×¡×¤×”, ×¢×¨×™×›×” ×•×”×¤×¢×œ×”/×›×™×‘×•×™ ×©×œ ×ž×™×§×•×ž×™×/×¡× ×™×¤×™× ×‘××¨×‘×•×§×¡',
+    routingRules: '×›×œ×œ×™ × ×™×ª×•×‘',
+    routingRulesDescription: '×”×’×“×¨×” ×œ××™×–×” ×¡× ×™×£ ×™× ×•×ª×‘ ×›×œ ×œ×™×“',
+    saveAllSettings: '×©×ž×•×¨ ××ª ×›×œ ×”×”×’×“×¨×•×ª',
+    settingsSaved: '×”×”×’×“×¨×•×ª × ×©×ž×¨×• ×‘×”×¦×œ×—×”.',
+    failedToSaveSettings: '×©×ž×™×¨×ª ×”×”×’×“×¨×•×ª × ×›×©×œ×”.',
+    networkErrorSavingSettings: '×©×’×™××ª ×¨×©×ª ×‘×¢×ª ×©×ž×™×¨×ª ×”×”×’×“×¨×•×ª.',
+    testRequestFailed: '×‘×§×©×ª ×”×‘×“×™×§×” × ×›×©×œ×”.',
+    changesTakeEffect: '×”×©×™× ×•×™×™× × ×›× ×¡×™× ×œ×ª×•×§×£ ×ž×™×“.',
+
+    manageBranchesDescription: '× ×™×”×•×œ ×ž×™×§×•×ž×™×/×¡× ×™×¤×™× ×‘××¨×‘×•×§×¡ ×”×ž×©×ž×©×™× ×œ× ×™×ª×•×‘ ×œ×™×“×™×. ×ž×–×”×” Arbox ×›××Ÿ × ×©×œ×— ×›Ö¾location_id.',
+    addBranch: '+ ×”×•×¡×£ ×¡× ×™×£',
+    editBranch: '×¢×¨×™×›×ª ×¡× ×™×£',
+    branchName: '×©× ×”×¡× ×™×£',
+    arboxBranchAccountId: '×ž×–×”×” ×ž×™×§×•× ×‘××¨×‘×•×§×¡',
+    arboxBranchIdHint: '×¢×¨×š ×–×” × ×©×œ×— ×œ××¨×‘×•×§×¡ ×›Ö¾location_id. ×§×‘×œ ××•×ª×• ×žÖ¾GET /locations.',
+    updateBranch: '×¢×“×›×Ÿ ×¡× ×™×£',
+    noBranchesConfigured: '×¢×“×™×™×Ÿ ×œ× ×”×•×’×“×¨×• ×¡× ×™×¤×™×.',
+    addFirstBranch: '×”×•×¡×£ ××ª ×”×¡× ×™×£ ×”×¨××©×•×Ÿ',
+    arboxId: '×ž×–×”×” ××¨×‘×•×§×¡',
+    branchNameAndIdRequired: '×©× ×”×¡× ×™×£ ×•×ž×–×”×” ×”×ž×™×§×•× ×‘××¨×‘×•×§×¡ ×”× ×©×“×•×ª ×—×•×‘×”.',
+    branchUpdated: '×”×¡× ×™×£ ×¢×•×“×›×Ÿ.',
+    branchAdded: '×”×¡× ×™×£ × ×•×¡×£.',
+    failedToSaveBranch: '×©×ž×™×¨×ª ×”×¡× ×™×£ × ×›×©×œ×”.',
+    networkError: '×©×’×™××ª ×¨×©×ª.',
+    deleteBranchConfirm: '×œ×ž×—×•×§ ××ª ×”×¡× ×™×£ "{name}"? ×¤×¢×•×œ×” ×–×• ×¢×œ×•×œ×” ×œ×©×‘×•×¨ ×›×œ×œ×™ × ×™×ª×•×‘ ×§×™×™×ž×™×.',
+    branchDeleted: '×”×¡× ×™×£ × ×ž×—×§.',
+    failedToDelete: '×”×ž×—×™×§×” × ×›×©×œ×”.',
+
+    routingRulesDescriptionLong: '×”×›×œ×œ×™× × ×‘×“×§×™× ×ž×œ×ž×¢×œ×” ×œ×ž×˜×” ×œ×¤×™ ×¢×“×™×¤×•×ª (×”×’×‘×•×”×” ×‘×™×•×ª×¨ ×ª×—×™×œ×”). ×”×”×ª××ž×” ×”×¨××©×•× ×” ×§×•×‘×¢×ª.',
+    addRule: '+ ×”×•×¡×£ ×›×œ×œ',
+    needBranchesBeforeRules: 'âš  ×™×© ×œ×”×•×¡×™×£ ×¡× ×™×¤×™× ×œ×¤× ×™ ×™×¦×™×¨×ª ×›×œ×œ×™ × ×™×ª×•×‘.',
+    addBranches: '×”×•×¡×£ ×¡× ×™×¤×™× â†',
+    howRoutingWorks: '××™×š ×”× ×™×ª×•×‘ ×¢×•×‘×“',
+    howRoutingWorksDescription: '×›×œ ×œ×™×“ × ×›× ×¡ × ×‘×“×§ ×ž×•×œ ×›×œ×œ×™× ×¤×¢×™×œ×™× ×œ×¤×™ ×¡×“×¨ ×¢×“×™×¤×•×ª (×”×¢×“×™×¤×•×ª ×”×’×‘×•×”×” ×‘×™×•×ª×¨ ×ª×—×™×œ×”). ×”×›×œ×œ ×”×¨××©×•×Ÿ ×©×ž×ª××™× ×§×•×‘×¢ ××ª ×¡× ×™×£ ×”×™×¢×“ ×‘××¨×‘×•×§×¡. ×× ××™×Ÿ ×”×ª××ž×”, ×”×ž×¢×¨×›×ª ×ž×©×ª×ž×©×ª ×‘×¡× ×™×£ ×”×¤×¢×™×œ ×”×¨××©×•×Ÿ ×›×‘×¨×™×¨×ª ×ž×—×“×œ.',
+    routingFormula: '×× [×©×“×”] [××•×¤×¨×˜×•×¨] [×¢×¨×š] â† ×©×œ×— ××œ [×¡× ×™×£]',
+    editRule: '×¢×¨×™×›×ª ×›×œ×œ',
+    ruleName: '×©× ×”×›×œ×œ',
+    priority: '×¢×“×™×¤×•×ª',
+    priorityHint: '×ž×¡×¤×¨ ×’×‘×•×” ×™×•×ª×¨ = × ×‘×“×§ ×ž×•×§×“× ×™×•×ª×¨. ×”×©×ª×ž×© ×‘Ö¾10, 20, 30...',
+    field: '×©×“×”',
+    operator: '××•×¤×¨×˜×•×¨',
+    value: '×¢×¨×š',
+    targetBranch: '×¡× ×™×£ ×™×¢×“',
+    regexHint: '×ª×‘× ×™×ª Regex (×œ×œ× ×¨×’×™×©×•×ª ×œ××•×ª×™×•×ª ×’×“×•×œ×•×ª/×§×˜× ×•×ª)',
+    caseInsensitiveHint: '×”×ª××ž×” ×œ×œ× ×¨×’×™×©×•×ª ×œ××•×ª×™×•×ª ×’×“×•×œ×•×ª/×§×˜× ×•×ª',
+    noBranchSelected: '×œ× × ×‘×—×¨ ×¡× ×™×£',
+    updateRule: '×¢×“×›×Ÿ ×›×œ×œ',
+    noRoutingRulesYet: '×¢×“×™×™×Ÿ ××™×Ÿ ×›×œ×œ×™ × ×™×ª×•×‘. ×›×œ ×”×œ×™×“×™× ×™×™×©×œ×—×• ×œ×¡× ×™×£ ×‘×¨×™×¨×ª ×”×ž×—×“×œ.',
+    addFirstRule: '×”×•×¡×£ ×›×œ×œ ×¨××©×•×Ÿ',
+    condition: '×ª× ××™',
+    nameValueBranchRequired: '×©×, ×¢×¨×š ×•×¡× ×™×£ ×™×¢×“ ×”× ×©×“×•×ª ×—×•×‘×”.',
+    ruleUpdated: '×”×›×œ×œ ×¢×•×“×›×Ÿ.',
+    ruleAdded: '×”×›×œ×œ × ×•×¡×£.',
+    failedToSaveRule: '×©×ž×™×¨×ª ×”×›×œ×œ × ×›×©×œ×”.',
+    deleteRuleConfirm: '×œ×ž×—×•×§ ××ª ×”×›×œ×œ "{name}"?',
+    ruleDeleted: '×”×›×œ×œ × ×ž×—×§.',
+
+    sourceManual: '×™×“× ×™',
+    sourceFacebook: '×¤×™×™×¡×‘×•×§',
+    sourceWebsite: '××ª×¨',
+    sourceLandingPage: '×“×£ × ×—×™×ª×”',
+    sourceUnknown: '×œ× ×™×“×•×¢',
+    sourceCampaignNameManualLabel: '×ž×§×•×¨ (facebook/website/manual)',
+    selectedBranchUserInput: '×¡× ×™×£ ×©× ×‘×—×¨ (×§×œ×˜ ×ž×©×ª×ž×©)',
+    equalsExactMatch: '×©×•×•×” ×‘×“×™×•×§',
+    contains: '×ž×›×™×œ',
+    startsWith: '×ž×ª×—×™×œ ×‘Ö¾',
+    regex: 'Regex',
+  },
+} as const;
+
+export type TranslationKey = keyof typeof translations.en;
+
+export function isLanguage(value: unknown): value is Language {
+  return value === 'en' || value === 'he';
+}
+
+export function translate(key: TranslationKey, language: Language, vars?: Record<string, string | number>) {
+  let value: string = translations[language][key] ?? translations.en[key] ?? key;
+  if (vars) {
+    for (const [name, replacement] of Object.entries(vars)) {
+      value = value.replaceAll(`{${name}}`, String(replacement));
+    }
+  }
+  return value;
+}
+
+export function statusLabel(status: string, language: Language) {
+  const map: Record<string, TranslationKey> = {
+    sent: 'sent',
+    failed: 'failed',
+    duplicate: 'duplicate',
+    invalid: 'invalid',
+    pending: 'pending',
+  };
+  return map[status] ? translate(map[status], language) : status;
+}
+
+export function sourceLabel(source: string, language: Language) {
+  const map: Record<string, TranslationKey> = {
+    manual: 'sourceManual',
+    facebook: 'sourceFacebook',
+    website: 'sourceWebsite',
+    landing_page: 'sourceLandingPage',
+    unknown: 'sourceUnknown',
+  };
+  return map[source] ? translate(map[source], language) : source;
+}
+
+
+==================================================
+FILE: lib\modules\arbox-client.ts
+==================================================
+// lib/modules/arbox-client.ts
+// Arbox Public API v3 client.
+// Docs used: https://arboxserver.arboxapp.com/docs/api#/
+
+import type {
+  LeadData,
+  ArboxCreateLeadPayload,
+  ArboxSuccessResponse,
+  ArboxErrorResponse,
+  ArboxLeadResource,
+  ArboxWrappedResponse,
+} from '@/lib/types';
+import { getSettings } from './settings-service';
+import { safeLogger } from './safe-logger';
+
+export interface ArboxSendResult {
+  success: boolean;
+  leadId?: string;
+  response?: ArboxSuccessResponse;
+  error?: string;
+  rawResponse?: unknown;
+}
+
+function buildAuthHeader(authType: string, token: string, headerName: string): Record<string, string> {
+  if (!token) return {};
+
+  switch (authType) {
+    case 'api-key':
+      return { [headerName || 'api-key']: token };
+    case 'bearer':
+      return { Authorization: `Bearer ${token}` };
+    case 'custom':
+      return { [headerName || 'api-key']: token };
+    default:
+      return { 'api-key': token };
+  }
+}
+
+function toOptionalInt(value?: string | null): number | undefined {
+  if (!value) return undefined;
+  const parsed = Number.parseInt(String(value).trim(), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function toRequiredInt(value: string, fieldName: string): number {
+  const parsed = toOptionalInt(value);
+  if (!parsed) {
+    throw new Error(`${fieldName} must be a numeric Arbox ID.`);
+  }
+  return parsed;
+}
+
+function yesNo(value?: string): 'yes' | 'no' | undefined {
+  if (value === 'yes' || value === 'no') return value;
+  return undefined;
+}
+
+function buildComment(lead: LeadData): string | undefined {
+  const parts = [
+    lead.message ? `Message: ${lead.message}` : '',
+    lead.source ? `Source: ${lead.source}` : '',
+    lead.campaignName ? `Campaign: ${lead.campaignName}` : '',
+    lead.formName ? `Form: ${lead.formName}` : '',
+    lead.selectedBranch ? `Selected branch: ${lead.selectedBranch}` : '',
+  ].filter(Boolean);
+
+  return parts.length ? parts.join('\n') : undefined;
+}
+
+async function buildLeadPayload(lead: LeadData, locationId: string): Promise<ArboxCreateLeadPayload> {
+  const settings = await getSettings();
+
+  return {
+    first_name: lead.firstName || lead.fullName || 'Unknown',
+    last_name: lead.lastName || undefined,
+    phone: lead.phone,
+    email: lead.email || undefined,
+    location_id: toRequiredInt(locationId, 'Arbox location_id'),
+    source_id: toOptionalInt(settings.arboxDefaultSourceId),
+    status_id: toOptionalInt(settings.arboxDefaultStatusId),
+    campaign: lead.campaignName || undefined,
+    assignee_id: toOptionalInt(settings.arboxDefaultAssigneeId),
+    comment: buildComment(lead),
+    city: lead.city || undefined,
+    allow_sms: yesNo(settings.arboxAllowSms),
+    allow_email: yesNo(settings.arboxAllowEmail),
+  };
+}
+
+function extractData(parsed: unknown): ArboxLeadResource | undefined {
+  if (!parsed || typeof parsed !== 'object') return undefined;
+
+  const obj = parsed as ArboxWrappedResponse<ArboxLeadResource> & ArboxLeadResource;
+
+  if (obj.data && typeof obj.data === 'object') {
+    return obj.data as ArboxLeadResource;
+  }
+
+  return obj as ArboxLeadResource;
+}
+
+function extractArboxLeadId(parsed: unknown): string {
+  const data = extractData(parsed);
+  const id = data?.user_id ?? data?.lead_id ?? data?.id;
+  return id === undefined || id === null ? '' : String(id);
+}
+
+export async function sendLeadToArbox(lead: LeadData, locationId: string): Promise<ArboxSendResult> {
+  const settings = await getSettings();
+
+  if (!settings.arboxBaseUrl || !settings.arboxApiKey || !settings.arboxEndpoint) {
+    safeLogger.error('arbox-client', 'Arbox API settings are incomplete.', {
+      hasBaseUrl: !!settings.arboxBaseUrl,
+      hasApiKey: !!settings.arboxApiKey,
+      hasEndpoint: !!settings.arboxEndpoint,
+    });
+    return {
+      success: false,
+      error: 'Arbox API settings are incomplete. Please configure them in Settings.',
+    };
+  }
+
+  let payload: ArboxCreateLeadPayload;
+  try {
+    payload = await buildLeadPayload(lead, locationId);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Invalid Arbox lead payload.';
+    return { success: false, error: message };
+  }
+
+  const url = `${settings.arboxBaseUrl.replace(/\/$/, '')}${settings.arboxEndpoint}`;
+  const authHeaders = buildAuthHeader(settings.arboxAuthType, settings.arboxApiKey, settings.arboxHeaderName);
+
+  safeLogger.info('arbox-client', 'Sending lead to Arbox', {
+    url,
+    authType: settings.arboxAuthType,
+    locationId,
+  });
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const rawText = await res.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = { raw: rawText };
+    }
+
+    if (res.ok) {
+      const data = parsed as ArboxSuccessResponse;
+      const arboxLeadId = extractArboxLeadId(parsed);
+      safeLogger.info('arbox-client', 'Lead sent successfully', {
+        status: res.status,
+        arboxLeadId,
+      });
+      return {
+        success: true,
+        leadId: arboxLeadId,
+        response: data,
+        rawResponse: parsed,
+      };
+    }
+
+    const err = parsed as ArboxErrorResponse;
+    safeLogger.error('arbox-client', 'Arbox API returned error', {
+      status: res.status,
+      error: err?.error,
+      message: err?.message,
+    });
+    return {
+      success: false,
+      error: err?.message || err?.error || `HTTP ${res.status}`,
+      rawResponse: parsed,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown network error';
+    safeLogger.error('arbox-client', 'Network error sending to Arbox', { message });
+    return {
+      success: false,
+      error: `Network error: ${message}`,
+    };
+  }
+}
+
+export async function testArboxConnection(): Promise<{ success: boolean; message: string }> {
+  const settings = await getSettings();
+
+  if (!settings.arboxBaseUrl || !settings.arboxApiKey) {
+    return { success: false, message: 'Base URL and API key are required.' };
+  }
+
+  const url = `${settings.arboxBaseUrl.replace(/\/$/, '')}/statuses`;
+  const authHeaders = buildAuthHeader(settings.arboxAuthType, settings.arboxApiKey, settings.arboxHeaderName);
+
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'Accept': 'application/json',
+        ...authHeaders,
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const rawText = await res.text();
+
+    if (res.ok) {
+      return { success: true, message: `Connected to Arbox. GET /statuses returned HTTP ${res.status}.` };
+    }
+
+    let detail = '';
+    try {
+      const parsed = JSON.parse(rawText) as ArboxErrorResponse;
+      detail = parsed.message || parsed.error || '';
+    } catch {
+      detail = rawText.slice(0, 120);
+    }
+
+    return { success: false, message: `HTTP ${res.status}. ${detail || 'Check API key and header name.'}` };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown error';
+    return { success: false, message: `Connection failed: ${message}` };
+  }
+}
+
+export interface ArboxLookupItem {
+  id: string;
+  name: string;
+  raw: unknown;
+}
+
+export interface ArboxLookupSection {
+  key: string;
+  title: string;
+  endpoint: string;
+  success: boolean;
+  status?: number;
+  message?: string;
+  items: ArboxLookupItem[];
+}
+
+const LOOKUP_ENDPOINTS = [
+  { key: 'statuses', title: 'Lead Statuses', endpoint: '/statuses' },
+  { key: 'sources', title: 'Lead Sources', endpoint: '/sources' },
+  { key: 'locations', title: 'Locations / Branches', endpoint: '/locations' },
+  { key: 'users', title: 'Users / Team Members', endpoint: '/users' },
+  { key: 'lostReasons', title: 'Lost Reasons', endpoint: '/lostReasons' },
+  { key: 'membershipTypes', title: 'Membership / Course Types', endpoint: '/membershipTypes' },
+];
+
+function unwrapArboxData(parsed: unknown): unknown[] {
+  if (!parsed || typeof parsed !== 'object') return [];
+  const obj = parsed as { data?: unknown };
+  const data = obj.data ?? parsed;
+
+  if (Array.isArray(data)) return data;
+
+  if (data && typeof data === 'object') {
+    const dataObj = data as Record<string, unknown>;
+    if (Array.isArray(dataObj.data)) return dataObj.data;
+    if (Array.isArray(dataObj.items)) return dataObj.items;
+    if (Array.isArray(dataObj.membership_types)) return dataObj.membership_types;
+    if (Array.isArray(dataObj.memberships)) return dataObj.memberships;
+    return Object.values(dataObj).filter(value => value && typeof value === 'object');
+  }
+
+  return [];
+}
+
+function pickFirstString(obj: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const value = obj[key];
+    if (value !== undefined && value !== null && String(value).trim()) {
+      return String(value).trim();
+    }
+  }
+  return '';
+}
+
+function normalizeLookupItem(raw: unknown, key: string): ArboxLookupItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+
+  const id = pickFirstString(obj, [
+    'id',
+    'location_id',
+    'user_id',
+    'status_id',
+    'source_id',
+    'lost_reason_id',
+    'membership_type_id',
+    'membership_id',
+    'type_id',
+  ]);
+
+  const name = pickFirstString(obj, [
+    'name',
+    'location_name',
+    'first_name',
+    'full_name',
+    'status_name',
+    'source_name',
+    'lost_reason_name',
+    'membership_type_name',
+    'title',
+    'email',
+    'phone',
+  ]);
+
+  const fallbackName = key === 'users'
+    ? [obj.first_name, obj.last_name].filter(Boolean).join(' ').trim()
+    : '';
+
+  if (!id && !name && !fallbackName) return null;
+
+  return {
+    id: id || '-',
+    name: name || fallbackName || '-',
+    raw,
+  };
+}
+
+async function fetchArboxJson(url: string, authHeaders: Record<string, string>): Promise<{ ok: boolean; status: number; parsed: unknown; rawText: string }> {
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: {
+      'Accept': 'application/json',
+      ...authHeaders,
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+
+  const rawText = await res.text();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    parsed = { raw: rawText };
+  }
+
+  return { ok: res.ok, status: res.status, parsed, rawText };
+}
+
+export async function fetchArboxLookups(): Promise<{ success: boolean; message: string; sections: ArboxLookupSection[] }> {
+  const settings = await getSettings();
+
+  if (!settings.arboxBaseUrl || !settings.arboxApiKey) {
+    return { success: false, message: 'Base URL and API key are required.', sections: [] };
+  }
+
+  const baseUrl = settings.arboxBaseUrl.replace(/\/$/, '');
+  const authHeaders = buildAuthHeader(settings.arboxAuthType, settings.arboxApiKey, settings.arboxHeaderName);
+  const sections: ArboxLookupSection[] = [];
+
+  for (const lookup of LOOKUP_ENDPOINTS) {
+    const url = `${baseUrl}${lookup.endpoint}`;
+
+    try {
+      const result = await fetchArboxJson(url, authHeaders);
+      const items = result.ok
+        ? unwrapArboxData(result.parsed)
+            .map(item => normalizeLookupItem(item, lookup.key))
+            .filter((item): item is ArboxLookupItem => Boolean(item))
+        : [];
+
+      let message = '';
+      if (!result.ok) {
+        const parsed = result.parsed as ArboxErrorResponse;
+        message = parsed?.message || parsed?.error || `HTTP ${result.status}`;
+      }
+
+      sections.push({
+        key: lookup.key,
+        title: lookup.title,
+        endpoint: lookup.endpoint,
+        success: result.ok,
+        status: result.status,
+        message,
+        items,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      sections.push({
+        key: lookup.key,
+        title: lookup.title,
+        endpoint: lookup.endpoint,
+        success: false,
+        message,
+        items: [],
+      });
+    }
+  }
+
+  const successful = sections.filter(section => section.success).length;
+  return {
+    success: successful > 0,
+    message: successful > 0
+      ? `Fetched ${successful} Arbox lookup section${successful === 1 ? '' : 's'}.`
+      : 'Could not fetch Arbox lookup data. Check API key and account permissions.',
+    sections,
+  };
+}
+
+
+
+==================================================
+FILE: lib\modules\lead-processor.ts
+==================================================
+import { prisma } from '@/lib/prisma/client';
+import type { LeadData } from '@/lib/types';
+import { validateLead } from './lead-validator';
+import { checkDuplicate } from './duplicate-checker';
+import { resolveRoute } from './routing-engine';
+import { sendLeadToArbox } from './arbox-client';
+import { logLeadToSheets } from './sheets-logger';
+import { safeLogger } from './safe-logger';
+
+export interface ProcessResult {
+  success: boolean; leadId: string; status: string; message: string;
+}
+
+async function addEvent(leadId: string, step: string, status: string, message: string, metadata?: object) {
+  await prisma.leadEventLog.create({
+    data: { leadId, step, status, message, metadata: JSON.stringify(metadata ?? {}) },
+  });
+}
+
+export async function processLead(lead: LeadData): Promise<ProcessResult> {
+  // Validate and deduplicate BEFORE saving to DB
+  const validation = validateLead(lead);
+  const dup = validation.valid ? await checkDuplicate(lead) : { isDuplicate: false };
+
+  const initialStatus = !validation.valid ? 'invalid' : dup.isDuplicate ? 'duplicate' : 'pending';
+  const initialError  = !validation.valid
+    ? validation.errors.join('; ')
+    : dup.isDuplicate ? `Duplicate of lead ${dup.existingLeadId}` : '';
+
+  const saved = await prisma.lead.create({
+    data: {
+      fullName: lead.fullName, firstName: lead.firstName, lastName: lead.lastName,
+      phone: lead.phone, email: lead.email, source: lead.source,
+      campaignId: lead.campaignId, campaignName: lead.campaignName,
+      formId: lead.formId, formName: lead.formName, city: lead.city,
+      selectedBranch: lead.selectedBranch, resolvedBranchId: '', resolvedBranchName: '',
+      message: lead.message, status: initialStatus, errorMessage: initialError,
+      rawPayload: JSON.stringify(lead.rawPayload), arboxResponse: '',
+    },
+  });
+  const leadId = saved.id;
+  safeLogger.info('lead-processor', `Lead saved: ${leadId} [${initialStatus}]`);
+
+  if (!validation.valid) {
+    await addEvent(leadId, 'validate', 'invalid', validation.errors.join('; '));
+    return { success: false, leadId, status: 'invalid', message: validation.errors.join('; ') };
+  }
+  await addEvent(leadId, 'validate', 'passed', 'Validation passed');
+
+  if (dup.isDuplicate) {
+    await addEvent(leadId, 'duplicate-check', 'duplicate', `Duplicate of lead ${dup.existingLeadId}`);
+    return { success: false, leadId, status: 'duplicate', message: `Duplicate of lead ${dup.existingLeadId}` };
+  }
+  await addEvent(leadId, 'duplicate-check', 'passed', 'No duplicate found');
+
+  // Route
+  const route = await resolveRoute(lead);
+  await prisma.lead.update({ where: { id: leadId }, data: { resolvedBranchId: route.branchId, resolvedBranchName: route.branchName } });
+  await addEvent(leadId, 'routing', 'resolved', `Branch: ${route.branchName} (${route.branchId})`, { ruleName: route.ruleName });
+
+  // Send to Arbox
+  const arboxResult = await sendLeadToArbox({ ...lead, resolvedBranchId: route.branchId, resolvedBranchName: route.branchName }, route.branchId);
+  const newStatus = arboxResult.success ? 'sent' : 'failed';
+
+  await prisma.lead.update({
+    where: { id: leadId },
+    data: { status: newStatus, arboxResponse: JSON.stringify(arboxResult.rawResponse ?? {}), errorMessage: arboxResult.error ?? '' },
+  });
+  await addEvent(leadId, 'arbox-send', newStatus,
+    arboxResult.success ? `Sent. Arbox ID: ${arboxResult.leadId ?? 'unknown'}` : `Error: ${arboxResult.error}`,
+    { arboxLeadId: arboxResult.leadId }
+  );
+
+  // Google Sheets â€” non-blocking, never fails the lead
+  const sheetsResult = await logLeadToSheets({
+    timestamp: new Date().toISOString(), fullName: lead.fullName, phone: lead.phone,
+    email: lead.email, source: lead.source, campaignName: lead.campaignName,
+    formName: lead.formName, resolvedBranchId: route.branchId, resolvedBranchName: route.branchName,
+    arboxStatus: newStatus, arboxLeadId: arboxResult.leadId ?? '', errorNotes: arboxResult.error ?? '',
+  });
+  if (!sheetsResult.skipped) {
+    await addEvent(leadId, 'sheets-log', sheetsResult.success ? 'success' : 'warn', sheetsResult.message);
+  }
+
+  return {
+    success: arboxResult.success, leadId, status: newStatus,
+    message: arboxResult.success ? 'Lead sent to Arbox.' : `Failed: ${arboxResult.error}`,
+  };
+}
+
+export async function retryLead(leadId: string): Promise<ProcessResult> {
+  const existing = await prisma.lead.findUnique({ where: { id: leadId } });
+  if (!existing) return { success: false, leadId, status: 'not_found', message: 'Lead not found.' };
+  if (existing.status === 'sent') return { success: false, leadId, status: 'sent', message: 'Already sent.' };
+
+  const lead: LeadData = {
+    fullName: existing.fullName, firstName: existing.firstName, lastName: existing.lastName,
+    phone: existing.phone, email: existing.email, source: existing.source as LeadData['source'],
+    campaignId: existing.campaignId, campaignName: existing.campaignName,
+    formId: existing.formId, formName: existing.formName, city: existing.city,
+    selectedBranch: existing.selectedBranch, resolvedBranchId: existing.resolvedBranchId,
+    resolvedBranchName: existing.resolvedBranchName, message: existing.message,
+    rawPayload: JSON.parse(existing.rawPayload || '{}'),
+    status: 'pending', createdAt: existing.createdAt.toISOString(),
+  };
+
+  const arboxResult = await sendLeadToArbox(lead, existing.resolvedBranchId);
+  const newStatus = arboxResult.success ? 'sent' : 'failed';
+
+  await prisma.lead.update({
+    where: { id: leadId },
+    data: { status: newStatus, arboxResponse: JSON.stringify(arboxResult.rawResponse ?? {}), errorMessage: arboxResult.error ?? '' },
+  });
+  await prisma.leadEventLog.create({
+    data: {
+      leadId, step: 'retry', status: newStatus,
+      message: arboxResult.success ? 'Retry successful.' : `Retry failed: ${arboxResult.error}`,
+      metadata: JSON.stringify({ arboxLeadId: arboxResult.leadId }),
+    },
+  });
+
+  return {
+    success: arboxResult.success, leadId, status: newStatus,
+    message: arboxResult.success ? 'Lead resent.' : `Retry failed: ${arboxResult.error}`,
+  };
+}
+
+
+==================================================
+FILE: lib\modules\routing-engine.ts
+==================================================
+import { prisma } from '@/lib/prisma/client';
+import type { LeadData, RoutingResult } from '@/lib/types';
+import { safeLogger } from './safe-logger';
+
+function getFieldValue(lead: LeadData, field: string): string {
+  switch (field) {
+    case 'source':          return lead.source;
+    case 'campaign_name':   return lead.campaignName;
+    case 'form_name':       return lead.formName;
+    case 'city':            return lead.city;
+    case 'selected_branch': return lead.selectedBranch;
+    default:                return '';
+  }
+}
+
+function matchesCondition(leadValue: string, operator: string, ruleValue: string): boolean {
+  const lv = leadValue.toLowerCase().trim();
+  const rv = ruleValue.toLowerCase().trim();
+  switch (operator) {
+    case 'equals':      return lv === rv;
+    case 'contains':    return lv.includes(rv);
+    case 'starts_with': return lv.startsWith(rv);
+    case 'regex': {
+      try { return new RegExp(ruleValue, 'i').test(leadValue); }
+      catch { return false; }
+    }
+    default: return false;
+  }
+}
+
+export async function resolveRoute(lead: LeadData): Promise<RoutingResult> {
+  const rules = await prisma.routingRule.findMany({
+    where: { isActive: true },
+    include: { branch: true },
+    orderBy: { priority: 'desc' },
+  });
+
+  for (const rule of rules) {
+    const leadValue = getFieldValue(lead, rule.field);
+    if (matchesCondition(leadValue, rule.operator, rule.value)) {
+      safeLogger.info('routing-engine', `Rule matched: "${rule.name}"`, { branchId: rule.branch.arboxBranchId });
+      return {
+        matched: true,
+        branchId: rule.branch.arboxBranchId,
+        branchName: rule.branch.name,
+        ruleName: rule.name,
+      };
+    }
+  }
+
+  const defaultBranch = await prisma.branch.findFirst({
+    where: { isActive: true },
+    orderBy: { createdAt: 'asc' },
+  });
+
+  if (defaultBranch) {
+    safeLogger.warn('routing-engine', 'No rule matched. Using first active branch as default.');
+    return { matched: false, branchId: defaultBranch.arboxBranchId, branchName: defaultBranch.name, ruleName: 'default' };
+  }
+
+  safeLogger.error('routing-engine', 'No routing rule and no default branch found.');
+  return { matched: false, branchId: '', branchName: 'Unknown', ruleName: undefined };
+}
+
+
+==================================================
+FILE: lib\types\index.ts
+==================================================
+// lib/types/index.ts
+
+export type LeadSource = 'facebook' | 'website' | 'landing_page' | 'manual' | 'unknown';
+export type LeadStatus = 'pending' | 'sent' | 'failed' | 'duplicate' | 'invalid';
+
+export interface LeadData {
+  fullName: string;
+  firstName: string;
+  lastName: string;
+  phone: string;
+  email: string;
+  source: LeadSource;
+  campaignId: string;
+  campaignName: string;
+  formId: string;
+  formName: string;
+  city: string;
+  selectedBranch: string;
+  resolvedBranchId: string;
+  resolvedBranchName: string;
+  message: string;
+  rawPayload: Record<string, unknown>;
+  status: LeadStatus;
+  createdAt: string;
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  errors: string[];
+}
+
+export interface DuplicateResult {
+  isDuplicate: boolean;
+  existingLeadId?: string;
+}
+
+export interface RoutingResult {
+  matched: boolean;
+  branchId: string;
+  branchName: string;
+  ruleName?: string;
+}
+
+// Arbox API types
+// Based on Arbox Public API v3 CreateLeadRequest.
+
+export interface ArboxCreateLeadPayload {
+  first_name: string;
+  last_name?: string;
+  email?: string;
+  phone: string;
+  location_id: number;
+  source_id?: number;
+  status_id?: number;
+  campaign?: string;
+  assignee_id?: number;
+  comment?: string;
+  city?: string;
+  allow_sms?: 'yes' | 'no';
+  allow_email?: 'yes' | 'no';
+  customFields?: Array<Record<string, string>>;
+}
+
+export interface ArboxWrappedResponse<T = unknown> {
+  statusCode?: number;
+  data?: T;
+  extra?: unknown;
+  message?: string;
+  [key: string]: unknown;
+}
+
+export interface ArboxLeadResource {
+  user_id?: number | string;
+  lead_id?: number | string;
+  id?: number | string;
+  first_name?: string;
+  last_name?: string;
+  email?: string;
+  phone?: string;
+  location_id?: number;
+  [key: string]: unknown;
+}
+
+export type ArboxSuccessResponse = ArboxWrappedResponse<ArboxLeadResource> & ArboxLeadResource;
+
+export interface ArboxErrorResponse {
+  error?: string;
+  message?: string;
+  code?: number;
+  statusCode?: number;
+  data?: unknown;
+  [key: string]: unknown;
+}
+
+export interface ArboxClientConfig {
+  baseUrl: string;
+  authType: 'bearer' | 'api-key' | 'custom';
+  token: string;
+  headerName: string;
+  endpoint: string;
+}
+
+// Routing rule types
+export type RoutingField = 'source' | 'campaign_name' | 'form_name' | 'city' | 'selected_branch';
+export type RoutingOperator = 'equals' | 'contains' | 'starts_with' | 'regex';
+
+export interface RoutingRuleConfig {
+  id: string;
+  name: string;
+  priority: number;
+  field: RoutingField;
+  operator: RoutingOperator;
+  value: string;
+  branchId: string;
+  branchName?: string;
+  isActive: boolean;
+}
+
+// Settings types
+export interface AppSettings {
+  appLanguage: 'en' | 'he';
+  arboxBaseUrl: string;
+  arboxApiKey: string;
+  arboxAuthType: string;
+  arboxHeaderName: string;
+  arboxEndpoint: string;
+  arboxDefaultSourceId: string;
+  arboxDefaultStatusId: string;
+  arboxDefaultAssigneeId: string;
+  arboxAllowSms: string;
+  arboxAllowEmail: string;
+  facebookVerifyToken: string;
+  facebookAppSecret: string;
+  facebookPageId: string;
+  facebookFormIds: string;
+  googleSheetsEnabled: string;
+  googleSheetsId: string;
+  googleSheetsName: string;
+  googleServiceEmail: string;
+  googlePrivateKey: string;
+  webhookSecret: string;
+}
+
+// Facebook webhook types
+export interface FacebookWebhookPayload {
+  object: 'page';
+  entry: Array<{
+    id: string;
+    time: number;
+    changes: Array<{
+      value: {
+        form_id: string;
+        leadgen_id: string;
+        page_id: string;
+        ad_id?: string;
+        campaign_id?: string;
+        ad_group_id?: string;
+        created_time: number;
+        field_data: Array<{
+          name: string;
+          values: string[];
+        }>;
+      };
+      field: string;
+    }>;
+  }>;
+}
+
+// Website form webhook types
+export interface WebsiteFormPayload {
+  name?: string;
+  full_name?: string;
+  first_name?: string;
+  last_name?: string;
+  phone?: string;
+  email?: string;
+  city?: string;
+  branch?: string;
+  selected_branch?: string;
+  message?: string;
+  campaign?: string;
+  campaign_name?: string;
+  form_name?: string;
+  source?: string;
+  [key: string]: unknown;
+}
+
+// Google Sheets log row
+export interface SheetLogRow {
+  timestamp: string;
+  fullName: string;
+  phone: string;
+  email: string;
+  source: string;
+  campaignName: string;
+  formName: string;
+  resolvedBranchId: string;
+  resolvedBranchName: string;
+  arboxStatus: string;
+  arboxLeadId: string;
+  errorNotes: string;
+}
+
+// API response types
+export interface ApiResponse<T = unknown> {
+  success: boolean;
+  data?: T;
+  error?: string;
+  message?: string;
+}
+
+export interface PaginatedResponse<T> extends ApiResponse<T[]> {
+  total: number;
+  page: number;
+  limit: number;
+}
+
+
+==================================================
+FILE: prisma\schema.prisma
+==================================================
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model Lead {
+  id                 String   @id @default(cuid())
+  fullName           String
+  firstName          String
+  lastName           String
+  phone              String
+  email              String
+  source             String   @default("unknown")
+  campaignId         String   @default("")
+  campaignName       String   @default("")
+  formId             String   @default("")
+  formName           String   @default("")
+  city               String   @default("")
+  selectedBranch     String   @default("")
+  resolvedBranchId   String   @default("")
+  resolvedBranchName String   @default("")
+  message            String   @default("")
+  status             String   @default("pending")
+  errorMessage       String   @default("")
+  arboxResponse      String   @default("")
+  rawPayload         String   @default("{}")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  events LeadEventLog[]
+}
+
+model Branch {
+  id            String   @id @default(cuid())
+  name          String
+  arboxBranchId String
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  routingRules RoutingRule[]
+}
+
+model RoutingRule {
+  id        String   @id @default(cuid())
+  name      String
+  priority  Int      @default(0)
+  field     String
+  operator  String
+  value     String
+  branchId  String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  branch Branch @relation(fields: [branchId], references: [id])
+}
+
+model AppSetting {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String
+  isSecret  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model LeadEventLog {
+  id        String   @id @default(cuid())
+  leadId    String
+  step      String
+  status    String
+  message   String
+  metadata  String   @default("{}")
+  createdAt DateTime @default(now())
+
+  lead Lead @relation(fields: [leadId], references: [id])
+}
+
+
+==================================================
+FILE: scripts\seed.ts
+==================================================
+// scripts/seed.ts
+// Adds sample branches and routing rules so you can test routing immediately.
+// Run with: npx tsx scripts/seed.ts
+
+import { prisma } from '../lib/db';
+
+function seed() {
+  console.log('Seeding demo data...\n');
+
+  const tlv = prisma.branch.create({ name: 'Tel Aviv',       arboxBranchId: 'ARBOX_TLV_001', isActive: true });
+  const jer = prisma.branch.create({ name: 'Jerusalem',      arboxBranchId: 'ARBOX_JER_002', isActive: true });
+  const hai = prisma.branch.create({ name: 'Haifa',          arboxBranchId: 'ARBOX_HAI_003', isActive: true });
+  const def = prisma.branch.create({ name: 'Default Branch', arboxBranchId: 'ARBOX_DEF_000', isActive: true });
+
+  console.log('âœ“ Branches:', [tlv, jer, hai, def].map(b => `${b.name} (${b.arboxBranchId})`).join(', '));
+
+  prisma.routingRule.create({ name: 'Tel Aviv Campaign', priority: 30, field: 'campaign_name', operator: 'contains', value: 'Tel Aviv',   branchId: tlv.id, isActive: true });
+  prisma.routingRule.create({ name: 'Jerusalem City',    priority: 20, field: 'city',          operator: 'equals',   value: 'Jerusalem',  branchId: jer.id, isActive: true });
+  prisma.routingRule.create({ name: 'Haifa Form',        priority: 10, field: 'form_name',     operator: 'contains', value: 'Haifa',      branchId: hai.id, isActive: true });
+  prisma.routingRule.create({ name: 'Facebook Default',  priority:  5, field: 'source',        operator: 'equals',   value: 'facebook',   branchId: def.id, isActive: true });
+
+  console.log('âœ“ Routing rules: 4 created (priority 30 â†’ 5)');
+  console.log('\nâ†’ Open http://localhost:3000/settings/branches to see branches');
+  console.log('â†’ Open http://localhost:3000/settings/routing  to see routing rules');
+  console.log('â†’ Open http://localhost:3000/leads/new          to submit a test lead\n');
+}
+
+seed();
+
+

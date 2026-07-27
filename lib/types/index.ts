@@ -18,6 +18,15 @@ export interface LeadData {
   selectedBranch: string;
   resolvedBranchId: string;
   resolvedBranchName: string;
+  resolvedAssigneeId?: string;
+  resolvedAssigneeName?: string;
+  resolvedSourceId?: string;
+  resolvedSourceName?: string;
+  resolvedStatusId?: string;
+  resolvedStatusName?: string;
+  routingRuleName?: string;
+  resolvedCampaign?: string;
+  resolvedComment?: string;
   message: string;
   rawPayload: Record<string, unknown>;
   status: LeadStatus;
@@ -38,6 +47,15 @@ export interface RoutingResult {
   matched: boolean;
   branchId: string;
   branchName: string;
+  assigneeId: string;
+  assigneeName: string;
+  sourceId: string;
+  sourceName: string;
+  statusId: string;
+  statusName: string;
+  campaignOverride: string;
+  commentOverride: string;
+  commentIsFinal?: boolean;
   ruleName?: string;
 }
 
@@ -113,6 +131,14 @@ export interface RoutingRuleConfig {
   value: string;
   branchId: string;
   branchName?: string;
+  assigneeId: string;
+  assigneeName: string;
+  sourceId: string;
+  sourceName: string;
+  statusId: string;
+  statusName: string;
+  campaignOverride: string;
+  commentOverride: string;
   isActive: boolean;
 }
 

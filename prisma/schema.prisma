@@ -22,9 +22,18 @@ model Lead {
   formName           String   @default("")
   city               String   @default("")
   selectedBranch     String   @default("")
-  resolvedBranchId   String   @default("")
-  resolvedBranchName String   @default("")
-  message            String   @default("")
+  resolvedBranchId    String   @default("")
+  resolvedBranchName  String   @default("")
+  resolvedAssigneeId  String   @default("")
+  resolvedAssigneeName String  @default("")
+  resolvedSourceId    String   @default("")
+  resolvedSourceName  String   @default("")
+  resolvedStatusId    String   @default("")
+  resolvedStatusName  String   @default("")
+  routingRuleName     String   @default("")
+  resolvedCampaign    String   @default("")
+  resolvedComment     String   @default("")
+  message             String   @default("")
   status             String   @default("pending")
   errorMessage       String   @default("")
   arboxResponse      String   @default("")
@@ -47,16 +56,24 @@ model Branch {
 }
 
 model RoutingRule {
-  id        String   @id @default(cuid())
-  name      String
-  priority  Int      @default(0)
-  field     String
-  operator  String
-  value     String
-  branchId  String
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id               String   @id @default(cuid())
+  name             String
+  priority         Int      @default(0)
+  field            String
+  operator         String
+  value            String
+  branchId         String
+  assigneeId       String   @default("")
+  assigneeName     String   @default("")
+  sourceId         String   @default("")
+  sourceName       String   @default("")
+  statusId         String   @default("")
+  statusName       String   @default("")
+  campaignOverride String   @default("")
+  commentOverride  String   @default("")
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   branch Branch @relation(fields: [branchId], references: [id])
 }

@@ -39,7 +39,7 @@ const defaultSettings = {
 
 type Settings = typeof defaultSettings;
 
-type LookupItem = { id: string; name: string; raw?: unknown };
+type LookupItem = { id: string; name: string; locationId?: string; active?: string; role?: string; raw?: unknown };
 type LookupSection = {
   key: string;
   title: string;
@@ -300,7 +300,7 @@ export default function SettingsPage() {
             <div className="mt-4 space-y-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">Arbox IDs from the connected account</h3>
-                <p className="text-xs text-slate-500 mt-1">Copy these real IDs into Source ID, Status ID, Assignee ID, and Branch Manager location_id fields.</p>
+                <p className="text-xs text-slate-500 mt-1">These live Arbox values are used by Routing Rules. Team member assignment uses the real user_id returned by /users/allStaffMembers.</p>
               </div>
 
               {arboxLookups.map(section => (
@@ -322,6 +322,12 @@ export default function SettingsPage() {
                           <tr>
                             <th className="text-left font-medium px-3 py-2 w-28">ID</th>
                             <th className="text-left font-medium px-3 py-2">Name</th>
+                            {section.key === 'users' && (
+                              <>
+                                <th className="text-left font-medium px-3 py-2 w-28">Location ID</th>
+                                <th className="text-left font-medium px-3 py-2 w-28">Role</th>
+                              </>
+                            )}
                           </tr>
                         </thead>
                         <tbody>
@@ -329,6 +335,12 @@ export default function SettingsPage() {
                             <tr key={`${section.key}-${item.id}-${index}`} className="border-t border-slate-100">
                               <td className="px-3 py-2 font-mono text-slate-900">{item.id}</td>
                               <td className="px-3 py-2 text-slate-700">{item.name}</td>
+                              {section.key === 'users' && (
+                                <>
+                                  <td className="px-3 py-2 font-mono text-slate-500">{item.locationId || '—'}</td>
+                                  <td className="px-3 py-2 text-slate-500">{item.role || '—'}</td>
+                                </>
+                              )}
                             </tr>
                           ))}
                         </tbody>

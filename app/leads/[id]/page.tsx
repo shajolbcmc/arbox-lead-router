@@ -34,6 +34,13 @@ interface Lead {
   selectedBranch: string;
   resolvedBranchId: string;
   resolvedBranchName: string;
+  resolvedAssigneeId: string;
+  resolvedAssigneeName: string;
+  resolvedSourceId: string;
+  resolvedSourceName: string;
+  resolvedStatusId: string;
+  resolvedStatusName: string;
+  routingRuleName: string;
   message: string;
   status: string;
   errorMessage: string;
@@ -146,6 +153,10 @@ export default function LeadDetailPage() {
                 { label: t('form'),           value: lead.formName || '—' },
                 { label: t('selectedBranch'), value: lead.selectedBranch || '—' },
                 { label: t('resolvedBranch'), value: lead.resolvedBranchName ? `${lead.resolvedBranchName} (${lead.resolvedBranchId})` : '—' },
+                { label: t('resolvedTeamMember'), value: lead.resolvedAssigneeId ? `${lead.resolvedAssigneeName || '—'} (${lead.resolvedAssigneeId})` : '—' },
+                { label: t('resolvedLeadSource'), value: lead.resolvedSourceId ? `${lead.resolvedSourceName || '—'} (${lead.resolvedSourceId})` : '—' },
+                { label: t('resolvedLeadStatus'), value: lead.resolvedStatusId ? `${lead.resolvedStatusName || '—'} (${lead.resolvedStatusId})` : '—' },
+                { label: t('matchedRule'), value: lead.routingRuleName || '—' },
                 { label: t('message'),        value: lead.message || '—' },
               ].map(f => (
                 <div key={f.label}>

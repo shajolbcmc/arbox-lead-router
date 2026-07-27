@@ -1,22 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma/client';
 
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
-  const { name, priority, field, operator, value, branchId, isActive } = await request.json();
+  const body = await request.json();
   const updated = await prisma.routingRule.update({
     where: { id },
     data: {
-      ...(name !== undefined ? { name } : {}),
-      ...(priority !== undefined ? { priority: Number(priority) } : {}),
-      ...(field !== undefined ? { field } : {}),
-      ...(operator !== undefined ? { operator } : {}),
-      ...(value !== undefined ? { value } : {}),
-      ...(branchId !== undefined ? { branchId } : {}),
-      ...(isActive !== undefined ? { isActive } : {}),
+      ...(body.name !== undefined ? { name: text(body.name) } : {}),
+      ...(body.priority !== undefined ? { priority: Number(body.priority) } : {}),
+      ...(body.field !== undefined ? { field: text(body.field) } : {}),
+      ...(body.operator !== undefined ? { operator: text(body.operator) } : {}),
+      ...(body.value !== undefined ? { value: text(body.value) } : {}),
+      ...(body.branchId !== undefined ? { branchId: text(body.branchId) } : {}),
+      ...(body.assigneeId !== undefined ? { assigneeId: text(body.assigneeId) } : {}),
+      ...(body.assigneeName !== undefined ? { assigneeName: text(body.assigneeName) } : {}),
+      ...(body.sourceId !== undefined ? { sourceId: text(body.sourceId) } : {}),
+      ...(body.sourceName !== undefined ? { sourceName: text(body.sourceName) } : {}),
+      ...(body.statusId !== undefined ? { statusId: text(body.statusId) } : {}),
+      ...(body.statusName !== undefined ? { statusName: text(body.statusName) } : {}),
+      ...(body.campaignOverride !== undefined ? { campaignOverride: text(body.campaignOverride) } : {}),
+      ...(body.commentOverride !== undefined ? { commentOverride: text(body.commentOverride) } : {}),
+      ...(body.isActive !== undefined ? { isActive: Boolean(body.isActive) } : {}),
     },
     include: { branch: true },
   });

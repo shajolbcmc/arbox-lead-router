@@ -89,7 +89,20 @@ async function saveImportedLeadOnly(payload: Record<string, string>) {
   const dup = validation.valid ? await checkDuplicate(lead) : { isDuplicate: false };
   const route = validation.valid && !dup.isDuplicate
     ? await resolveRoute(lead)
-    : { branchId: '', branchName: '', ruleName: '' };
+    : {
+        matched: false,
+        branchId: '',
+        branchName: '',
+        assigneeId: '',
+        assigneeName: '',
+        sourceId: '',
+        sourceName: '',
+        statusId: '',
+        statusName: '',
+        campaignOverride: '',
+        commentOverride: '',
+        ruleName: '',
+      };
 
   const status = !validation.valid ? 'invalid' : dup.isDuplicate ? 'duplicate' : 'pending';
   const errorMessage = !validation.valid
@@ -112,6 +125,15 @@ async function saveImportedLeadOnly(payload: Record<string, string>) {
       selectedBranch: lead.selectedBranch,
       resolvedBranchId: route.branchId,
       resolvedBranchName: route.branchName,
+      resolvedAssigneeId: route.assigneeId,
+      resolvedAssigneeName: route.assigneeName,
+      resolvedSourceId: route.sourceId,
+      resolvedSourceName: route.sourceName,
+      resolvedStatusId: route.statusId,
+      resolvedStatusName: route.statusName,
+      routingRuleName: route.ruleName || '',
+      resolvedCampaign: route.campaignOverride || lead.campaignName,
+      resolvedComment: route.commentOverride,
       message: lead.message,
       status,
       errorMessage,

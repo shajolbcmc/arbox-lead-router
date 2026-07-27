@@ -6,10 +6,17 @@ import Link from 'next/link';
 import Button from '@/components/ui/Button';
 import FormInput from '@/components/ui/FormInput';
 import Select from '@/components/ui/Select';
+import TextArea from '@/components/ui/TextArea';
 import ToastContainer, { useToast } from '@/components/ui/ToastContainer';
 import { useI18n } from '@/lib/i18n/useI18n';
 
-interface Branch { id: string; name: string; arboxBranchId: string; isActive: boolean; }
+interface Branch {
+  id: string;
+  name: string;
+  arboxBranchId: string;
+  isActive: boolean;
+}
+
 interface RoutingRule {
   id: string;
   name: string;
@@ -18,14 +25,51 @@ interface RoutingRule {
   operator: string;
   value: string;
   branchId: string;
+  assigneeId: string;
+  assigneeName: string;
+  sourceId: string;
+  sourceName: string;
+  statusId: string;
+  statusName: string;
+  campaignOverride: string;
+  commentOverride: string;
   isActive: boolean;
   branch: Branch;
   createdAt: string;
 }
 
+interface LookupItem {
+  id: string;
+  name: string;
+  locationId?: string;
+  active?: string;
+  role?: string;
+  raw?: Record<string, unknown>;
+}
+
+interface LookupSection {
+  key: string;
+  success: boolean;
+  message?: string;
+  items: LookupItem[];
+}
+
 const EMPTY_FORM = {
-  name: '', priority: '0', field: 'campaign_name',
-  operator: 'contains', value: '', branchId: '', isActive: true,
+  name: '',
+  priority: '0',
+  field: 'campaign_name',
+  operator: 'contains',
+  value: '',
+  branchId: '',
+  assigneeId: '',
+  assigneeName: '',
+  sourceId: '',
+  sourceName: '',
+  statusId: '',
+  statusName: '',
+  campaignOverride: '',
+  commentOverride: '',
+  isActive: true,
 };
 
 export default function RoutingPage() {
@@ -33,46 +77,110 @@ export default function RoutingPage() {
   const { t } = useI18n();
   const [rules, setRules] = useState<RoutingRule[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
+  const [lookups, setLookups] = useState<LookupSection[]>([]);
   const [loading, setLoading] = useState(true);
+  const [lookupLoading, setLookupLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<RoutingRule | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
 
   const FIELD_OPTIONS = useMemo(() => [
-    { value: 'source',          label: t('sourceCampaignNameManualLabel') },
-    { value: 'campaign_name',   label: t('campaignName') },
-    { value: 'form_name',       label: t('formName') },
-    { value: 'city',            label: t('city') },
+    { value: 'source', label: t('sourceCampaignNameManualLabel') },
+    { value: 'campaign_name', label: t('campaignName') },
+    { value: 'form_name', label: t('formName') },
+    { value: 'city', label: t('city') },
     { value: 'selected_branch', label: t('selectedBranchUserInput') },
   ], [t]);
 
   const OPERATOR_OPTIONS = useMemo(() => [
-    { value: 'equals',      label: t('equalsExactMatch') },
-    { value: 'contains',    label: t('contains') },
+    { value: 'equals', label: t('equalsExactMatch') },
+    { value: 'contains', label: t('contains') },
     { value: 'starts_with', label: t('startsWith') },
-    { value: 'regex',       label: t('regex') },
+    { value: 'regex', label: t('regex') },
   ], [t]);
 
-  const fetchAll = () => {
+  const fetchRulesAndBranches = () => {
     setLoading(true);
     Promise.all([
       fetch('/api/routing-rules').then(r => r.json()),
       fetch('/api/branches').then(r => r.json()),
-    ]).then(([rulesData, branchData]) => {
-      setRules(rulesData.data ?? []);
-      setBranches(branchData.data ?? []);
-      setLoading(false);
-    }).catch(() => setLoading(false));
+    ])
+      .then(([rulesData, branchData]) => {
+        setRules(rulesData.data ?? []);
+        setBranches(branchData.data ?? []);
+      })
+      .catch(() => addToast(t('networkError'), 'error'))
+      .finally(() => setLoading(false));
   };
 
-  useEffect(() => { fetchAll(); }, []);
+  const fetchLookups = async (showToast = false) => {
+    setLookupLoading(true);
+    try {
+      const response = await fetch('/api/arbox/lookup', { method: 'POST' });
+      const data = await response.json();
+      setLookups(data.sections ?? []);
+      if (showToast) addToast(data.message || t('arboxOptionsLoaded'), data.success ? 'success' : 'error');
+    } catch {
+      if (showToast) addToast(t('failedToLoadArboxOptions'), 'error');
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchRulesAndBranches();
+    fetchLookups(false);
+  }, []);
 
   const branchOptions = branches
-    .filter(b => b.isActive)
-    .map(b => ({ value: b.id, label: `${b.name} (${b.arboxBranchId})` }));
+    .filter(branch => branch.isActive)
+    .map(branch => ({ value: branch.id, label: `${branch.name} (${branch.arboxBranchId})` }));
 
-  const set = (key: string) => (val: string) => setForm(f => ({ ...f, [key]: val }));
+  const selectedBranch = branches.find(branch => branch.id === form.branchId);
+  const selectedArboxLocationId = selectedBranch?.arboxBranchId || '';
+
+  const users = lookups.find(section => section.key === 'users')?.items ?? [];
+  const sources = lookups.find(section => section.key === 'sources')?.items ?? [];
+  const statuses = lookups.find(section => section.key === 'statuses')?.items ?? [];
+
+  const staffOptions = users
+    .filter(user => {
+      const rawLocationId = user.locationId || String(user.raw?.location_id ?? '');
+      const rawActive = user.active || String(user.raw?.active ?? '');
+      const belongsToBranch = !selectedArboxLocationId || rawLocationId === selectedArboxLocationId;
+      const isActive = !['0', 'false', 'inactive'].includes(rawActive.toLowerCase());
+      return belongsToBranch && isActive;
+    })
+    .map(user => ({ value: user.id, label: `${user.name} — ${user.id}` }));
+
+  const sourceOptions = sources.map(source => ({ value: source.id, label: `${source.name} — ${source.id}` }));
+  const statusOptions = statuses.map(status => ({ value: status.id, label: `${status.name} — ${status.id}` }));
+  const globalDefaultOption = { value: '', label: t('useGlobalDefault') };
+
+  type TextFormKey = Exclude<keyof typeof EMPTY_FORM, 'isActive'>;
+  const set = (key: TextFormKey) => (value: string) => {
+    setForm(current => ({ ...current, [key]: value }));
+  };
+
+  const selectDestination = (
+    idKey: 'assigneeId' | 'sourceId' | 'statusId',
+    nameKey: 'assigneeName' | 'sourceName' | 'statusName',
+    options: Array<{ value: string; label: string }>
+  ) => (value: string) => {
+    const selected = options.find(option => option.value === value);
+    const name = selected ? selected.label.replace(new RegExp(`\\s+—\\s+${value}$`), '') : '';
+    setForm(current => ({ ...current, [idKey]: value, [nameKey]: name }));
+  };
+
+  const handleBranchChange = (value: string) => {
+    setForm(current => ({
+      ...current,
+      branchId: value,
+      assigneeId: '',
+      assigneeName: '',
+    }));
+  };
 
   const openAdd = () => {
     setEditing(null);
@@ -80,16 +188,24 @@ export default function RoutingPage() {
     setShowForm(true);
   };
 
-  const openEdit = (r: RoutingRule) => {
-    setEditing(r);
+  const openEdit = (rule: RoutingRule) => {
+    setEditing(rule);
     setForm({
-      name: r.name,
-      priority: String(r.priority),
-      field: r.field,
-      operator: r.operator,
-      value: r.value,
-      branchId: r.branchId,
-      isActive: r.isActive,
+      name: rule.name,
+      priority: String(rule.priority),
+      field: rule.field,
+      operator: rule.operator,
+      value: rule.value,
+      branchId: rule.branchId,
+      assigneeId: rule.assigneeId || '',
+      assigneeName: rule.assigneeName || '',
+      sourceId: rule.sourceId || '',
+      sourceName: rule.sourceName || '',
+      statusId: rule.statusId || '',
+      statusName: rule.statusName || '',
+      campaignOverride: rule.campaignOverride || '',
+      commentOverride: rule.commentOverride || '',
+      isActive: rule.isActive,
     });
     setShowForm(true);
   };
@@ -99,20 +215,20 @@ export default function RoutingPage() {
       addToast(t('nameValueBranchRequired'), 'error');
       return;
     }
+
     setSaving(true);
     try {
       const url = editing ? `/api/routing-rules/${editing.id}` : '/api/routing-rules';
-      const method = editing ? 'PUT' : 'POST';
-      const res = await fetch(url, {
-        method,
+      const response = await fetch(url, {
+        method: editing ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(form),
       });
-      const data = await res.json();
+      const data = await response.json();
       if (data.success) {
         addToast(editing ? t('ruleUpdated') : t('ruleAdded'), 'success');
         setShowForm(false);
-        fetchAll();
+        fetchRulesAndBranches();
       } else {
         addToast(data.error || t('failedToSaveRule'), 'error');
       }
@@ -127,34 +243,41 @@ export default function RoutingPage() {
     if (!confirm(t('deleteRuleConfirm', { name }))) return;
     await fetch(`/api/routing-rules/${id}`, { method: 'DELETE' });
     addToast(t('ruleDeleted'), 'info');
-    fetchAll();
+    fetchRulesAndBranches();
   };
 
-  const handleToggle = async (r: RoutingRule) => {
-    await fetch(`/api/routing-rules/${r.id}`, {
+  const handleToggle = async (rule: RoutingRule) => {
+    await fetch(`/api/routing-rules/${rule.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ isActive: !r.isActive }),
+      body: JSON.stringify({ isActive: !rule.isActive }),
     });
-    fetchAll();
+    fetchRulesAndBranches();
   };
 
+  const selectedStaffLabel = staffOptions.find(option => option.value === form.assigneeId)?.label;
+  const selectedSourceLabel = sourceOptions.find(option => option.value === form.sourceId)?.label;
+  const selectedStatusLabel = statusOptions.find(option => option.value === form.statusId)?.label;
+
   return (
-    <div className="p-8 max-w-4xl">
+    <div className="p-8 max-w-7xl">
       <ToastContainer toasts={toasts} removeToast={removeToast} />
 
       <div className="mb-6">
         <Link href="/settings" className="text-sm text-slate-500 hover:text-slate-700">{t('backToSettings')}</Link>
-        <div className="flex items-center justify-between mt-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 mt-3">
           <div>
             <h1 className="text-2xl font-bold text-slate-900">{t('routingRules')}</h1>
-            <p className="text-slate-500 text-sm mt-0.5">
-              {t('routingRulesDescriptionLong')}
-            </p>
+            <p className="text-slate-500 text-sm mt-0.5">{t('routingRulesDescriptionLong')}</p>
           </div>
-          <Button onClick={openAdd} size="sm" disabled={branches.length === 0}>
-            {t('addRule')}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" onClick={() => fetchLookups(true)} size="sm" loading={lookupLoading}>
+              {t('refreshArboxOptions')}
+            </Button>
+            <Button onClick={openAdd} size="sm" disabled={branches.length === 0}>
+              {t('addRule')}
+            </Button>
+          </div>
         </div>
         {branches.length === 0 && !loading && (
           <div className="mt-3 text-sm text-amber-600 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2">
@@ -164,95 +287,143 @@ export default function RoutingPage() {
         )}
       </div>
 
-      {/* How it works info */}
       <div className="bg-blue-50 border border-blue-200 rounded-xl px-5 py-4 mb-5 text-sm text-blue-800">
         <p className="font-semibold mb-1">{t('howRoutingWorks')}</p>
-        <p>{t('howRoutingWorksDescription')}</p>
+        <p>{t('howRoutingWorksDescriptionFull')}</p>
         <p className="mt-2 font-mono text-xs bg-blue-100 rounded px-2 py-1 inline-block">
-          {t('routingFormula')}
+          {t('routingFormulaFull')}
         </p>
       </div>
 
-      {/* Add/Edit form */}
       {showForm && (
         <div className="bg-white border border-indigo-200 rounded-xl mb-5 shadow-sm">
           <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
             <h2 className="font-semibold text-slate-900">{editing ? t('editRule') : t('addRule')}</h2>
             <button onClick={() => setShowForm(false)} className="text-slate-400 hover:text-slate-600">✕</button>
           </div>
-          <div className="px-5 py-4 space-y-4">
-            <div className="grid grid-cols-2 gap-4">
-              <FormInput
-                label={t('ruleName')}
-                name="name"
-                value={form.name}
-                onChange={set('name')}
-                placeholder="Tel Aviv Campaign"
-                required
-              />
-              <FormInput
-                label={t('priority')}
-                name="priority"
-                type="number"
-                value={form.priority}
-                onChange={set('priority')}
-                hint={t('priorityHint')}
-              />
-            </div>
 
-            <div className="grid grid-cols-3 gap-4">
-              <Select
-                label={t('field')}
-                name="field"
-                value={form.field}
-                onChange={set('field')}
-                options={FIELD_OPTIONS}
-              />
-              <Select
-                label={t('operator')}
-                name="operator"
-                value={form.operator}
-                onChange={set('operator')}
-                options={OPERATOR_OPTIONS}
-              />
-              <FormInput
-                label={t('value')}
-                name="value"
-                value={form.value}
-                onChange={set('value')}
-                placeholder="Tel Aviv"
-                required
-                hint={form.operator === 'regex' ? t('regexHint') : t('caseInsensitiveHint')}
-              />
-            </div>
+          <div className="px-5 py-5 space-y-6">
+            <section>
+              <h3 className="text-sm font-semibold text-slate-900 mb-3">{t('matchCondition')}</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <FormInput
+                  label={t('ruleName')}
+                  name="name"
+                  value={form.name}
+                  onChange={set('name')}
+                  placeholder="Facebook Haifa Campaign"
+                  required
+                />
+                <FormInput
+                  label={t('priority')}
+                  name="priority"
+                  type="number"
+                  value={form.priority}
+                  onChange={set('priority')}
+                  hint={t('priorityHint')}
+                />
+              </div>
 
-            {branchOptions.length > 0 && (
-              <Select
-                label={t('targetBranch')}
-                name="branchId"
-                value={form.branchId}
-                onChange={set('branchId')}
-                options={branchOptions}
-                required
-              />
-            )}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
+                <Select label={t('field')} name="field" value={form.field} onChange={set('field')} options={FIELD_OPTIONS} />
+                <Select label={t('operator')} name="operator" value={form.operator} onChange={set('operator')} options={OPERATOR_OPTIONS} />
+                <FormInput
+                  label={t('value')}
+                  name="value"
+                  value={form.value}
+                  onChange={set('value')}
+                  placeholder="Haifa"
+                  required
+                  hint={form.operator === 'regex' ? t('regexHint') : t('caseInsensitiveHint')}
+                />
+              </div>
+            </section>
+
+            <section className="border-t border-slate-100 pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">{t('arboxDestination')}</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">{t('arboxDestinationHint')}</p>
+                </div>
+                {lookupLoading && <span className="text-xs text-slate-400">{t('loadingArboxOptions')}</span>}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <Select
+                  label={t('targetBranch')}
+                  name="branchId"
+                  value={form.branchId}
+                  onChange={handleBranchChange}
+                  options={branchOptions}
+                  required
+                />
+                <Select
+                  label={t('targetTeamMember')}
+                  name="assigneeId"
+                  value={form.assigneeId}
+                  onChange={selectDestination('assigneeId', 'assigneeName', staffOptions)}
+                  options={[globalDefaultOption, ...staffOptions]}
+                  hint={selectedArboxLocationId
+                    ? (staffOptions.length ? t('staffFilteredByBranch') : t('noStaffForSelectedBranch'))
+                    : t('selectBranchFirst')}
+                />
+                <Select
+                  label={t('leadSource')}
+                  name="sourceId"
+                  value={form.sourceId}
+                  onChange={selectDestination('sourceId', 'sourceName', sourceOptions)}
+                  options={[globalDefaultOption, ...sourceOptions]}
+                />
+                <Select
+                  label={t('initialLeadStatus')}
+                  name="statusId"
+                  value={form.statusId}
+                  onChange={selectDestination('statusId', 'statusName', statusOptions)}
+                  options={[globalDefaultOption, ...statusOptions]}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+                <FormInput
+                  label={t('campaignOverride')}
+                  name="campaignOverride"
+                  value={form.campaignOverride}
+                  onChange={set('campaignOverride')}
+                  placeholder={t('keepIncomingCampaign')}
+                  hint={t('campaignOverrideHint')}
+                />
+                <TextArea
+                  label={t('commentOverride')}
+                  name="commentOverride"
+                  value={form.commentOverride}
+                  onChange={set('commentOverride')}
+                  placeholder={t('commentOverridePlaceholder')}
+                  rows={3}
+                  hint={t('commentOverrideHint')}
+                />
+              </div>
+            </section>
 
             <div className="flex items-center gap-2">
               <input
                 id="ruleActive"
                 type="checkbox"
                 checked={form.isActive}
-                onChange={e => setForm(f => ({ ...f, isActive: e.target.checked }))}
+                onChange={event => setForm(current => ({ ...current, isActive: event.target.checked }))}
                 className="w-4 h-4 accent-indigo-600"
               />
               <label htmlFor="ruleActive" className="text-sm text-slate-700">{t('active')}</label>
             </div>
 
-            {/* Live preview */}
             {form.field && form.operator && form.value && (
-              <div className="bg-slate-50 rounded-lg px-4 py-3 text-xs text-slate-600 border border-slate-200 font-mono">
-                IF lead.{form.field} {form.operator} &quot;{form.value}&quot; →{' '}
-                {branchOptions.find(b => b.value === form.branchId)?.label ?? t('noBranchSelected')}
+              <div className="bg-slate-50 rounded-lg px-4 py-3 text-xs text-slate-600 border border-slate-200 font-mono leading-6">
+                <div>IF lead.{form.field} {form.operator} &quot;{form.value}&quot;</div>
+                <div>
+                  → {branchOptions.find(option => option.value === form.branchId)?.label ?? t('noBranchSelected')}
+                  {' / '}{selectedStaffLabel || t('useGlobalDefault')}
+                  {' / '}{selectedSourceLabel || t('useGlobalDefault')}
+                  {' / '}{selectedStatusLabel || t('useGlobalDefault')}
+                </div>
               </div>
             )}
 
@@ -268,8 +439,7 @@ export default function RoutingPage() {
         </div>
       )}
 
-      {/* Rules list */}
-      <div className="bg-white rounded-xl border border-slate-200">
+      <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         {loading ? (
           <div className="py-12 text-center text-slate-400 text-sm">{t('loadingRules')}</div>
         ) : rules.length === 0 ? (
@@ -278,62 +448,82 @@ export default function RoutingPage() {
             {branches.length > 0 && <Button onClick={openAdd} size="sm">{t('addFirstRule')}</Button>}
           </div>
         ) : (
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-slate-100">
-                {[t('priority'), t('name'), t('condition'), t('targetBranch'), t('status'), t('actions')].map(h => (
-                  <th key={h} className="text-left px-4 py-3 text-xs font-medium text-slate-500 uppercase tracking-wide whitespace-nowrap">
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-50">
-              {rules.map(rule => (
-                <tr key={rule.id} className={`hover:bg-slate-50 ${!rule.isActive ? 'opacity-50' : ''}`}>
-                  <td className="px-4 py-3 font-mono text-slate-600 font-bold">{rule.priority}</td>
-                  <td className="px-4 py-3 font-medium text-slate-900">{rule.name}</td>
-                  <td className="px-4 py-3">
-                    <code className="text-xs bg-slate-100 text-slate-700 px-2 py-1 rounded font-mono">
-                      {rule.field} {rule.operator} &quot;{rule.value}&quot;
-                    </code>
-                  </td>
-                  <td className="px-4 py-3 text-slate-600">
-                    <div>{rule.branch?.name}</div>
-                    <div className="text-xs text-slate-400 font-mono">{rule.branch?.arboxBranchId}</div>
-                  </td>
-                  <td className="px-4 py-3">
-                    <button
-                      onClick={() => handleToggle(rule)}
-                      className={`text-xs px-2 py-0.5 rounded-full font-medium border transition-colors ${
-                        rule.isActive
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                          : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      {rule.isActive ? t('active') : t('inactive')}
-                    </button>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => openEdit(rule)}
-                        className="text-xs text-indigo-600 hover:text-indigo-700 border border-indigo-200 px-2 py-1 rounded"
-                      >
-                        {t('edit')}
-                      </button>
-                      <button
-                        onClick={() => handleDelete(rule.id, rule.name)}
-                        className="text-xs text-red-500 hover:text-red-700 border border-red-200 px-2 py-1 rounded"
-                      >
-                        {t('delete')}
-                      </button>
-                    </div>
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1180px] text-sm">
+              <thead>
+                <tr className="border-b border-slate-100">
+                  {[
+                    t('priority'), t('name'), t('condition'), t('targetBranch'), t('targetTeamMember'),
+                    t('leadSource'), t('initialLeadStatus'), t('status'), t('actions'),
+                  ].map(header => (
+                    <th key={header} className="text-left px-4 py-3 text-xs font-medium text-slate-500 uppercase tracking-wide whitespace-nowrap">
+                      {header}
+                    </th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-50">
+                {rules.map(rule => (
+                  <tr key={rule.id} className={`hover:bg-slate-50 ${!rule.isActive ? 'opacity-50' : ''}`}>
+                    <td className="px-4 py-3 font-mono text-slate-600 font-bold">{rule.priority}</td>
+                    <td className="px-4 py-3 font-medium text-slate-900">
+                      <div>{rule.name}</div>
+                      {rule.campaignOverride && <div className="text-xs text-slate-400 mt-0.5">{t('campaign')}: {rule.campaignOverride}</div>}
+                    </td>
+                    <td className="px-4 py-3">
+                      <code className="text-xs bg-slate-100 text-slate-700 px-2 py-1 rounded font-mono whitespace-nowrap">
+                        {rule.field} {rule.operator} &quot;{rule.value}&quot;
+                      </code>
+                    </td>
+                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                      <div>{rule.branch?.name}</div>
+                      <div className="text-xs text-slate-400 font-mono">{rule.branch?.arboxBranchId}</div>
+                    </td>
+                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                      <div>{rule.assigneeName || t('useGlobalDefault')}</div>
+                      {rule.assigneeId && <div className="text-xs text-slate-400 font-mono">{rule.assigneeId}</div>}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                      <div>{rule.sourceName || t('useGlobalDefault')}</div>
+                      {rule.sourceId && <div className="text-xs text-slate-400 font-mono">{rule.sourceId}</div>}
+                    </td>
+                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                      <div>{rule.statusName || t('useGlobalDefault')}</div>
+                      {rule.statusId && <div className="text-xs text-slate-400 font-mono">{rule.statusId}</div>}
+                    </td>
+                    <td className="px-4 py-3">
+                      <button
+                        onClick={() => handleToggle(rule)}
+                        className={`text-xs px-2 py-0.5 rounded-full font-medium border transition-colors ${
+                          rule.isActive
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                            : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {rule.isActive ? t('active') : t('inactive')}
+                      </button>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => openEdit(rule)}
+                          className="text-xs text-indigo-600 hover:text-indigo-700 border border-indigo-200 px-2 py-1 rounded"
+                        >
+                          {t('edit')}
+                        </button>
+                        <button
+                          onClick={() => handleDelete(rule.id, rule.name)}
+                          className="text-xs text-red-500 hover:text-red-700 border border-red-200 px-2 py-1 rounded"
+                        >
+                          {t('delete')}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>
