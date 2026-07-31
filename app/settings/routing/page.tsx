@@ -1,4 +1,3 @@
-// app/settings/routing/page.tsx
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
@@ -10,10 +9,18 @@ import TextArea from '@/components/ui/TextArea';
 import ToastContainer, { useToast } from '@/components/ui/ToastContainer';
 import { useI18n } from '@/lib/i18n/useI18n';
 
+interface ArboxAccount {
+  id: string;
+  name: string;
+  isActive: boolean;
+  isDefault: boolean;
+}
+
 interface Branch {
   id: string;
   name: string;
   arboxBranchId: string;
+  arboxAccountId: string;
   isActive: boolean;
 }
 
@@ -24,7 +31,7 @@ interface RoutingRule {
   field: string;
   operator: string;
   value: string;
-  branchId: string;
+  arboxAccountId: string;
   assigneeId: string;
   assigneeName: string;
   sourceId: string;
@@ -34,8 +41,9 @@ interface RoutingRule {
   campaignOverride: string;
   commentOverride: string;
   isActive: boolean;
+  branchId: string;
   branch: Branch;
-  createdAt: string;
+  arboxAccount: ArboxAccount;
 }
 
 interface LookupItem {
@@ -60,6 +68,7 @@ const EMPTY_FORM = {
   field: 'campaign_name',
   operator: 'contains',
   value: '',
+  arboxAccountId: '',
   branchId: '',
   assigneeId: '',
   assigneeName: '',
@@ -77,7 +86,9 @@ export default function RoutingPage() {
   const { t } = useI18n();
   const [rules, setRules] = useState<RoutingRule[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
+  const [accounts, setAccounts] = useState<ArboxAccount[]>([]);
   const [lookups, setLookups] = useState<LookupSection[]>([]);
+  const [lookupAccountId, setLookupAccountId] = useState('');
   const [loading, setLoading] = useState(true);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -85,7 +96,7 @@ export default function RoutingPage() {
   const [editing, setEditing] = useState<RoutingRule | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
 
-  const FIELD_OPTIONS = useMemo(() => [
+  const fieldOptions = useMemo(() => [
     { value: 'source', label: t('sourceCampaignNameManualLabel') },
     { value: 'campaign_name', label: t('campaignName') },
     { value: 'form_name', label: t('formName') },
@@ -93,60 +104,83 @@ export default function RoutingPage() {
     { value: 'selected_branch', label: t('selectedBranchUserInput') },
   ], [t]);
 
-  const OPERATOR_OPTIONS = useMemo(() => [
+  const operatorOptions = useMemo(() => [
     { value: 'equals', label: t('equalsExactMatch') },
     { value: 'contains', label: t('contains') },
     { value: 'starts_with', label: t('startsWith') },
     { value: 'regex', label: t('regex') },
   ], [t]);
 
-  const fetchRulesAndBranches = async () => {
-    setLoading(true);
+  const activeAccounts = accounts.filter(account => account.isActive);
+  const selectableAccounts = accounts.filter(account => account.isActive || account.id === editing?.arboxAccountId);
+  const accountOptions = selectableAccounts.map(account => ({
+    value: account.id,
+    label: account.isActive ? account.name : `${account.name} (${t('inactive')})`,
+  }));
+  const activeAccountIds = new Set(activeAccounts.map(account => account.id));
+  const activeDestinationBranches = branches.filter(
+    branch => branch.isActive && activeAccountIds.has(branch.arboxAccountId)
+  );
+  const branchOptions = branches
+    .filter(branch => branch.arboxAccountId === form.arboxAccountId && (branch.isActive || branch.id === editing?.branchId))
+    .map(branch => ({ value: branch.id, label: `${branch.name} (${branch.arboxBranchId})` }));
 
+  const selectedBranch = branches.find(branch => branch.id === form.branchId);
+  const selectedArboxLocationId = selectedBranch?.arboxBranchId || '';
+  const users = lookups.find(section => section.key === 'users')?.items ?? [];
+  const sources = lookups.find(section => section.key === 'sources')?.items ?? [];
+  const statuses = lookups.find(section => section.key === 'statuses')?.items ?? [];
+
+  const staffOptions = users
+    .filter(user => {
+      const locationId = user.locationId || String(user.raw?.location_id ?? '');
+      const active = user.active || String(user.raw?.active ?? '');
+      return (!selectedArboxLocationId || locationId === selectedArboxLocationId)
+        && !['0', 'false', 'inactive'].includes(active.toLowerCase());
+    })
+    .map(user => ({ value: user.id, label: `${user.name} — ${user.id}` }));
+
+  const sourceOptions = sources.map(source => ({ value: source.id, label: `${source.name} — ${source.id}` }));
+  const statusOptions = statuses.map(status => ({ value: status.id, label: `${status.name} — ${status.id}` }));
+  const accountDefaultOption = { value: '', label: t('useGlobalDefault') };
+
+  const fetchData = async () => {
+    setLoading(true);
     try {
-      // Load both endpoints independently. A routing-rules failure must not
-      // hide branches that were loaded successfully from /api/branches.
-      const [rulesResult, branchesResult] = await Promise.allSettled([
+      const responses = await Promise.all([
         fetch('/api/routing-rules', { cache: 'no-store' }),
         fetch('/api/branches', { cache: 'no-store' }),
+        fetch('/api/arbox-accounts', { cache: 'no-store' }),
       ]);
-
-      let hasError = false;
-
-      if (branchesResult.status === 'fulfilled') {
-        const branchData = await branchesResult.value.json().catch(() => null);
-        if (branchesResult.value.ok && branchData?.success) {
-          setBranches(branchData.data ?? []);
-        } else {
-          hasError = true;
-        }
-      } else {
-        hasError = true;
-      }
-
-      if (rulesResult.status === 'fulfilled') {
-        const rulesData = await rulesResult.value.json().catch(() => null);
-        if (rulesResult.value.ok && rulesData?.success) {
-          setRules(rulesData.data ?? []);
-        } else {
-          hasError = true;
-        }
-      } else {
-        hasError = true;
-      }
-
-      if (hasError) addToast(t('networkError'), 'error');
+      const [rulesData, branchesData, accountsData] = await Promise.all(responses.map(response => response.json()));
+      let failed = false;
+      if (responses[0].ok && rulesData.success) setRules(rulesData.data ?? []); else failed = true;
+      if (responses[1].ok && branchesData.success) setBranches(branchesData.data ?? []); else failed = true;
+      if (responses[2].ok && accountsData.success) setAccounts(accountsData.data ?? []); else failed = true;
+      if (failed) addToast(t('networkError'), 'error');
+    } catch {
+      addToast(t('networkError'), 'error');
     } finally {
       setLoading(false);
     }
   };
 
-  const fetchLookups = async (showToast = false) => {
+  const fetchLookups = async (accountId: string, showToast = false) => {
+    if (!accountId) {
+      setLookups([]);
+      setLookupAccountId('');
+      return;
+    }
     setLookupLoading(true);
     try {
-      const response = await fetch('/api/arbox/lookup', { method: 'POST' });
+      const response = await fetch('/api/arbox/lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId }),
+      });
       const data = await response.json();
       setLookups(data.sections ?? []);
+      setLookupAccountId(accountId);
       if (showToast) addToast(data.message || t('arboxOptionsLoaded'), data.success ? 'success' : 'error');
     } catch {
       if (showToast) addToast(t('failedToLoadArboxOptions'), 'error');
@@ -155,40 +189,10 @@ export default function RoutingPage() {
     }
   };
 
-  useEffect(() => {
-    fetchRulesAndBranches();
-    fetchLookups(false);
-  }, []);
+  useEffect(() => { fetchData(); }, []);
 
-  const branchOptions = branches
-    .filter(branch => branch.isActive)
-    .map(branch => ({ value: branch.id, label: `${branch.name} (${branch.arboxBranchId})` }));
-
-  const selectedBranch = branches.find(branch => branch.id === form.branchId);
-  const selectedArboxLocationId = selectedBranch?.arboxBranchId || '';
-
-  const users = lookups.find(section => section.key === 'users')?.items ?? [];
-  const sources = lookups.find(section => section.key === 'sources')?.items ?? [];
-  const statuses = lookups.find(section => section.key === 'statuses')?.items ?? [];
-
-  const staffOptions = users
-    .filter(user => {
-      const rawLocationId = user.locationId || String(user.raw?.location_id ?? '');
-      const rawActive = user.active || String(user.raw?.active ?? '');
-      const belongsToBranch = !selectedArboxLocationId || rawLocationId === selectedArboxLocationId;
-      const isActive = !['0', 'false', 'inactive'].includes(rawActive.toLowerCase());
-      return belongsToBranch && isActive;
-    })
-    .map(user => ({ value: user.id, label: `${user.name} — ${user.id}` }));
-
-  const sourceOptions = sources.map(source => ({ value: source.id, label: `${source.name} — ${source.id}` }));
-  const statusOptions = statuses.map(status => ({ value: status.id, label: `${status.name} — ${status.id}` }));
-  const globalDefaultOption = { value: '', label: t('useGlobalDefault') };
-
-  type TextFormKey = Exclude<keyof typeof EMPTY_FORM, 'isActive'>;
-  const set = (key: TextFormKey) => (value: string) => {
-    setForm(current => ({ ...current, [key]: value }));
-  };
+  type TextKey = Exclude<keyof typeof EMPTY_FORM, 'isActive'>;
+  const set = (key: TextKey) => (value: string) => setForm(current => ({ ...current, [key]: value }));
 
   const selectDestination = (
     idKey: 'assigneeId' | 'sourceId' | 'statusId',
@@ -200,19 +204,34 @@ export default function RoutingPage() {
     setForm(current => ({ ...current, [idKey]: value, [nameKey]: name }));
   };
 
-  const handleBranchChange = (value: string) => {
+  const handleAccountChange = (accountId: string) => {
+    const firstBranch = branches.find(branch => branch.isActive && branch.arboxAccountId === accountId);
     setForm(current => ({
       ...current,
-      branchId: value,
+      arboxAccountId: accountId,
+      branchId: firstBranch?.id ?? '',
       assigneeId: '',
       assigneeName: '',
+      sourceId: '',
+      sourceName: '',
+      statusId: '',
+      statusName: '',
     }));
+    fetchLookups(accountId, false);
+  };
+
+  const handleBranchChange = (branchId: string) => {
+    setForm(current => ({ ...current, branchId, assigneeId: '', assigneeName: '' }));
   };
 
   const openAdd = () => {
+    const defaultAccount = activeAccounts.find(account => account.isDefault) ?? activeAccounts[0];
+    const accountId = defaultAccount?.id ?? '';
+    const firstBranch = branches.find(branch => branch.isActive && branch.arboxAccountId === accountId);
     setEditing(null);
-    setForm({ ...EMPTY_FORM, branchId: branchOptions[0]?.value ?? '' });
+    setForm({ ...EMPTY_FORM, arboxAccountId: accountId, branchId: firstBranch?.id ?? '' });
     setShowForm(true);
+    fetchLookups(accountId, false);
   };
 
   const openEdit = (rule: RoutingRule) => {
@@ -223,6 +242,7 @@ export default function RoutingPage() {
       field: rule.field,
       operator: rule.operator,
       value: rule.value,
+      arboxAccountId: rule.arboxAccountId,
       branchId: rule.branchId,
       assigneeId: rule.assigneeId || '',
       assigneeName: rule.assigneeName || '',
@@ -235,27 +255,26 @@ export default function RoutingPage() {
       isActive: rule.isActive,
     });
     setShowForm(true);
+    fetchLookups(rule.arboxAccountId, false);
   };
 
   const handleSave = async () => {
-    if (!form.name || !form.value || !form.branchId) {
-      addToast(t('nameValueBranchRequired'), 'error');
+    if (!form.name || !form.value || !form.arboxAccountId || !form.branchId) {
+      addToast(t('nameValueAccountBranchRequired'), 'error');
       return;
     }
-
     setSaving(true);
     try {
-      const url = editing ? `/api/routing-rules/${editing.id}` : '/api/routing-rules';
-      const response = await fetch(url, {
+      const response = await fetch(editing ? `/api/routing-rules/${editing.id}` : '/api/routing-rules', {
         method: editing ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(form),
       });
       const data = await response.json();
-      if (data.success) {
+      if (response.ok && data.success) {
         addToast(editing ? t('ruleUpdated') : t('ruleAdded'), 'success');
         setShowForm(false);
-        fetchRulesAndBranches();
+        await fetchData();
       } else {
         addToast(data.error || t('failedToSaveRule'), 'error');
       }
@@ -268,23 +287,29 @@ export default function RoutingPage() {
 
   const handleDelete = async (id: string, name: string) => {
     if (!confirm(t('deleteRuleConfirm', { name }))) return;
-    await fetch(`/api/routing-rules/${id}`, { method: 'DELETE' });
-    addToast(t('ruleDeleted'), 'info');
-    fetchRulesAndBranches();
+    const response = await fetch(`/api/routing-rules/${id}`, { method: 'DELETE' });
+    const data = await response.json();
+    if (response.ok && data.success) addToast(t('ruleDeleted'), 'info');
+    else addToast(data.error || t('failedToDelete'), 'error');
+    await fetchData();
   };
 
   const handleToggle = async (rule: RoutingRule) => {
-    await fetch(`/api/routing-rules/${rule.id}`, {
+    const response = await fetch(`/api/routing-rules/${rule.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ isActive: !rule.isActive }),
     });
-    fetchRulesAndBranches();
+    const data = await response.json();
+    if (!response.ok || !data.success) addToast(data.error || t('failedToSaveRule'), 'error');
+    await fetchData();
   };
 
+  const selectedAccountLabel = accountOptions.find(option => option.value === form.arboxAccountId)?.label;
   const selectedStaffLabel = staffOptions.find(option => option.value === form.assigneeId)?.label;
   const selectedSourceLabel = sourceOptions.find(option => option.value === form.sourceId)?.label;
   const selectedStatusLabel = statusOptions.find(option => option.value === form.statusId)?.label;
+  const refreshAccountId = form.arboxAccountId || activeAccounts.find(account => account.isDefault)?.id || activeAccounts[0]?.id || '';
 
   return (
     <div className="p-8 max-w-7xl">
@@ -298,18 +323,18 @@ export default function RoutingPage() {
             <p className="text-slate-500 text-sm mt-0.5">{t('routingRulesDescriptionLong')}</p>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="secondary" onClick={() => fetchLookups(true)} size="sm" loading={lookupLoading}>
-              {t('refreshArboxOptions')}
-            </Button>
-            <Button onClick={openAdd} size="sm" disabled={branches.length === 0}>
-              {t('addRule')}
-            </Button>
+            <Button variant="secondary" onClick={() => fetchLookups(refreshAccountId, true)} size="sm" loading={lookupLoading} disabled={!refreshAccountId}>{t('refreshArboxOptions')}</Button>
+            <Button onClick={openAdd} size="sm" disabled={activeDestinationBranches.length === 0}>{t('addRule')}</Button>
           </div>
         </div>
-        {branches.length === 0 && !loading && (
-          <div className="mt-3 text-sm text-amber-600 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2">
-            {t('needBranchesBeforeRules')}{' '}
-            <Link href="/settings/branches" className="underline">{t('addBranches')}</Link>
+        {activeAccounts.length === 0 && !loading && (
+          <div className="mt-3 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2">
+            {t('needArboxAccountBeforeRules')}{' '}<Link href="/settings/arbox-accounts" className="underline">{t('addArboxAccount')}</Link>
+          </div>
+        )}
+        {activeAccounts.length > 0 && activeDestinationBranches.length === 0 && !loading && (
+          <div className="mt-3 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2">
+            {t('needBranchesBeforeRules')}{' '}<Link href="/settings/branches" className="underline">{t('addBranches')}</Link>
           </div>
         )}
       </div>
@@ -317,9 +342,7 @@ export default function RoutingPage() {
       <div className="bg-blue-50 border border-blue-200 rounded-xl px-5 py-4 mb-5 text-sm text-blue-800">
         <p className="font-semibold mb-1">{t('howRoutingWorks')}</p>
         <p>{t('howRoutingWorksDescriptionFull')}</p>
-        <p className="mt-2 font-mono text-xs bg-blue-100 rounded px-2 py-1 inline-block">
-          {t('routingFormulaFull')}
-        </p>
+        <p className="mt-2 font-mono text-xs bg-blue-100 rounded px-2 py-1 inline-block">{t('routingFormulaWithAccount')}</p>
       </div>
 
       {showForm && (
@@ -328,41 +351,17 @@ export default function RoutingPage() {
             <h2 className="font-semibold text-slate-900">{editing ? t('editRule') : t('addRule')}</h2>
             <button onClick={() => setShowForm(false)} className="text-slate-400 hover:text-slate-600">✕</button>
           </div>
-
           <div className="px-5 py-5 space-y-6">
             <section>
               <h3 className="text-sm font-semibold text-slate-900 mb-3">{t('matchCondition')}</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <FormInput
-                  label={t('ruleName')}
-                  name="name"
-                  value={form.name}
-                  onChange={set('name')}
-                  placeholder="Facebook Haifa Campaign"
-                  required
-                />
-                <FormInput
-                  label={t('priority')}
-                  name="priority"
-                  type="number"
-                  value={form.priority}
-                  onChange={set('priority')}
-                  hint={t('priorityHint')}
-                />
+                <FormInput label={t('ruleName')} name="name" value={form.name} onChange={set('name')} placeholder="קמפיין פייסבוק חיפה" required />
+                <FormInput label={t('priority')} name="priority" type="number" value={form.priority} onChange={set('priority')} hint={t('priorityHint')} />
               </div>
-
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
-                <Select label={t('field')} name="field" value={form.field} onChange={set('field')} options={FIELD_OPTIONS} />
-                <Select label={t('operator')} name="operator" value={form.operator} onChange={set('operator')} options={OPERATOR_OPTIONS} />
-                <FormInput
-                  label={t('value')}
-                  name="value"
-                  value={form.value}
-                  onChange={set('value')}
-                  placeholder="Haifa"
-                  required
-                  hint={form.operator === 'regex' ? t('regexHint') : t('caseInsensitiveHint')}
-                />
+                <Select label={t('field')} name="field" value={form.field} onChange={set('field')} options={fieldOptions} />
+                <Select label={t('operator')} name="operator" value={form.operator} onChange={set('operator')} options={operatorOptions} />
+                <FormInput label={t('value')} name="value" value={form.value} onChange={set('value')} placeholder="חיפה" required hint={form.operator === 'regex' ? t('regexHint') : t('caseInsensitiveHint')} />
               </div>
             </section>
 
@@ -370,97 +369,39 @@ export default function RoutingPage() {
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">{t('arboxDestination')}</h3>
-                  <p className="text-xs text-slate-500 mt-0.5">{t('arboxDestinationHint')}</p>
+                  <p className="text-xs text-slate-500 mt-0.5">{t('arboxDestinationAccountHint')}</p>
                 </div>
                 {lookupLoading && <span className="text-xs text-slate-400">{t('loadingArboxOptions')}</span>}
               </div>
-
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <Select
-                  label={t('targetBranch')}
-                  name="branchId"
-                  value={form.branchId}
-                  onChange={handleBranchChange}
-                  options={branchOptions}
-                  required
-                />
-                <Select
-                  label={t('targetTeamMember')}
-                  name="assigneeId"
-                  value={form.assigneeId}
-                  onChange={selectDestination('assigneeId', 'assigneeName', staffOptions)}
-                  options={[globalDefaultOption, ...staffOptions]}
-                  hint={selectedArboxLocationId
-                    ? (staffOptions.length ? t('staffFilteredByBranch') : t('noStaffForSelectedBranch'))
-                    : t('selectBranchFirst')}
-                />
-                <Select
-                  label={t('leadSource')}
-                  name="sourceId"
-                  value={form.sourceId}
-                  onChange={selectDestination('sourceId', 'sourceName', sourceOptions)}
-                  options={[globalDefaultOption, ...sourceOptions]}
-                />
-                <Select
-                  label={t('initialLeadStatus')}
-                  name="statusId"
-                  value={form.statusId}
-                  onChange={selectDestination('statusId', 'statusName', statusOptions)}
-                  options={[globalDefaultOption, ...statusOptions]}
-                />
+                <Select label={t('arboxAccount')} name="arboxAccountId" value={form.arboxAccountId} onChange={handleAccountChange} options={accountOptions} required />
+                <Select label={t('targetBranch')} name="branchId" value={form.branchId} onChange={handleBranchChange} options={branchOptions} required />
+                <Select label={t('targetTeamMember')} name="assigneeId" value={form.assigneeId} onChange={selectDestination('assigneeId', 'assigneeName', staffOptions)} options={[accountDefaultOption, ...staffOptions]} hint={selectedArboxLocationId ? (staffOptions.length ? t('staffFilteredByBranch') : t('noStaffForSelectedBranch')) : t('selectBranchFirst')} />
+                <Select label={t('leadSource')} name="sourceId" value={form.sourceId} onChange={selectDestination('sourceId', 'sourceName', sourceOptions)} options={[accountDefaultOption, ...sourceOptions]} />
+                <Select label={t('initialLeadStatus')} name="statusId" value={form.statusId} onChange={selectDestination('statusId', 'statusName', statusOptions)} options={[accountDefaultOption, ...statusOptions]} />
               </div>
-
+              {lookupAccountId && lookupAccountId !== form.arboxAccountId && <p className="mt-2 text-xs text-amber-600">{t('loadingArboxOptions')}</p>}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
-                <FormInput
-                  label={t('campaignOverride')}
-                  name="campaignOverride"
-                  value={form.campaignOverride}
-                  onChange={set('campaignOverride')}
-                  placeholder={t('keepIncomingCampaign')}
-                  hint={t('campaignOverrideHint')}
-                />
-                <TextArea
-                  label={t('commentOverride')}
-                  name="commentOverride"
-                  value={form.commentOverride}
-                  onChange={set('commentOverride')}
-                  placeholder={t('commentOverridePlaceholder')}
-                  rows={3}
-                  hint={t('commentOverrideHint')}
-                />
+                <FormInput label={t('campaignOverride')} name="campaignOverride" value={form.campaignOverride} onChange={set('campaignOverride')} placeholder={t('keepIncomingCampaign')} hint={t('campaignOverrideHint')} />
+                <TextArea label={t('commentOverride')} name="commentOverride" value={form.commentOverride} onChange={set('commentOverride')} placeholder={t('commentOverridePlaceholder')} rows={3} hint={t('commentOverrideHint')} />
               </div>
             </section>
 
-            <div className="flex items-center gap-2">
-              <input
-                id="ruleActive"
-                type="checkbox"
-                checked={form.isActive}
-                onChange={event => setForm(current => ({ ...current, isActive: event.target.checked }))}
-                className="w-4 h-4 accent-indigo-600"
-              />
-              <label htmlFor="ruleActive" className="text-sm text-slate-700">{t('active')}</label>
-            </div>
+            <label className="flex items-center gap-2 text-sm text-slate-700">
+              <input type="checkbox" checked={form.isActive} onChange={event => setForm(current => ({ ...current, isActive: event.target.checked }))} className="w-4 h-4 accent-indigo-600" />
+              {t('active')}
+            </label>
 
             {form.field && form.operator && form.value && (
               <div className="bg-slate-50 rounded-lg px-4 py-3 text-xs text-slate-600 border border-slate-200 font-mono leading-6">
-                <div>IF lead.{form.field} {form.operator} &quot;{form.value}&quot;</div>
-                <div>
-                  → {branchOptions.find(option => option.value === form.branchId)?.label ?? t('noBranchSelected')}
-                  {' / '}{selectedStaffLabel || t('useGlobalDefault')}
-                  {' / '}{selectedSourceLabel || t('useGlobalDefault')}
-                  {' / '}{selectedStatusLabel || t('useGlobalDefault')}
-                </div>
+                <div>{t('routingConditionSummary', { field: form.field, operator: form.operator, value: form.value })}</div>
+                <div>→ {selectedAccountLabel || t('selectArboxAccount')} / {branchOptions.find(option => option.value === form.branchId)?.label ?? t('noBranchSelected')} / {selectedStaffLabel || t('useGlobalDefault')} / {selectedSourceLabel || t('useGlobalDefault')} / {selectedStatusLabel || t('useGlobalDefault')}</div>
               </div>
             )}
 
             <div className="flex gap-3 pt-1">
-              <Button onClick={handleSave} loading={saving} size="sm">
-                {editing ? t('updateRule') : t('addRule')}
-              </Button>
-              <Button variant="secondary" size="sm" onClick={() => setShowForm(false)} disabled={saving}>
-                {t('cancel')}
-              </Button>
+              <Button onClick={handleSave} loading={saving} size="sm">{editing ? t('updateRule') : t('addRule')}</Button>
+              <Button variant="secondary" size="sm" onClick={() => setShowForm(false)} disabled={saving}>{t('cancel')}</Button>
             </div>
           </div>
         </div>
@@ -472,20 +413,15 @@ export default function RoutingPage() {
         ) : rules.length === 0 ? (
           <div className="py-12 text-center">
             <p className="text-slate-400 text-sm mb-3">{t('noRoutingRulesYet')}</p>
-            {branches.length > 0 && <Button onClick={openAdd} size="sm">{t('addFirstRule')}</Button>}
+            {activeDestinationBranches.length > 0 && <Button onClick={openAdd} size="sm">{t('addFirstRule')}</Button>}
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1180px] text-sm">
+            <table className="w-full min-w-[1320px] text-sm">
               <thead>
                 <tr className="border-b border-slate-100">
-                  {[
-                    t('priority'), t('name'), t('condition'), t('targetBranch'), t('targetTeamMember'),
-                    t('leadSource'), t('initialLeadStatus'), t('status'), t('actions'),
-                  ].map(header => (
-                    <th key={header} className="text-left px-4 py-3 text-xs font-medium text-slate-500 uppercase tracking-wide whitespace-nowrap">
-                      {header}
-                    </th>
+                  {[t('priority'), t('name'), t('condition'), t('arboxAccount'), t('targetBranch'), t('targetTeamMember'), t('leadSource'), t('initialLeadStatus'), t('status'), t('actions')].map(header => (
+                    <th key={header} className="text-right px-4 py-3 text-xs font-medium text-slate-500 uppercase tracking-wide whitespace-nowrap">{header}</th>
                   ))}
                 </tr>
               </thead>
@@ -493,59 +429,15 @@ export default function RoutingPage() {
                 {rules.map(rule => (
                   <tr key={rule.id} className={`hover:bg-slate-50 ${!rule.isActive ? 'opacity-50' : ''}`}>
                     <td className="px-4 py-3 font-mono text-slate-600 font-bold">{rule.priority}</td>
-                    <td className="px-4 py-3 font-medium text-slate-900">
-                      <div>{rule.name}</div>
-                      {rule.campaignOverride && <div className="text-xs text-slate-400 mt-0.5">{t('campaign')}: {rule.campaignOverride}</div>}
-                    </td>
-                    <td className="px-4 py-3">
-                      <code className="text-xs bg-slate-100 text-slate-700 px-2 py-1 rounded font-mono whitespace-nowrap">
-                        {rule.field} {rule.operator} &quot;{rule.value}&quot;
-                      </code>
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                      <div>{rule.branch?.name}</div>
-                      <div className="text-xs text-slate-400 font-mono">{rule.branch?.arboxBranchId}</div>
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                      <div>{rule.assigneeName || t('useGlobalDefault')}</div>
-                      {rule.assigneeId && <div className="text-xs text-slate-400 font-mono">{rule.assigneeId}</div>}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                      <div>{rule.sourceName || t('useGlobalDefault')}</div>
-                      {rule.sourceId && <div className="text-xs text-slate-400 font-mono">{rule.sourceId}</div>}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                      <div>{rule.statusName || t('useGlobalDefault')}</div>
-                      {rule.statusId && <div className="text-xs text-slate-400 font-mono">{rule.statusId}</div>}
-                    </td>
-                    <td className="px-4 py-3">
-                      <button
-                        onClick={() => handleToggle(rule)}
-                        className={`text-xs px-2 py-0.5 rounded-full font-medium border transition-colors ${
-                          rule.isActive
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                            : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        {rule.isActive ? t('active') : t('inactive')}
-                      </button>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => openEdit(rule)}
-                          className="text-xs text-indigo-600 hover:text-indigo-700 border border-indigo-200 px-2 py-1 rounded"
-                        >
-                          {t('edit')}
-                        </button>
-                        <button
-                          onClick={() => handleDelete(rule.id, rule.name)}
-                          className="text-xs text-red-500 hover:text-red-700 border border-red-200 px-2 py-1 rounded"
-                        >
-                          {t('delete')}
-                        </button>
-                      </div>
-                    </td>
+                    <td className="px-4 py-3 font-medium text-slate-900"><div>{rule.name}</div>{rule.campaignOverride && <div className="text-xs text-slate-400 mt-0.5">{t('campaign')}: {rule.campaignOverride}</div>}</td>
+                    <td className="px-4 py-3"><code className="text-xs bg-slate-100 text-slate-700 px-2 py-1 rounded font-mono whitespace-nowrap">{rule.field} {rule.operator} &quot;{rule.value}&quot;</code></td>
+                    <td className="px-4 py-3 text-slate-700 whitespace-nowrap">{rule.arboxAccount?.name || '—'}</td>
+                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap"><div>{rule.branch?.name}</div><div className="text-xs text-slate-400 font-mono">{rule.branch?.arboxBranchId}</div></td>
+                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap"><div>{rule.assigneeName || t('useGlobalDefault')}</div>{rule.assigneeId && <div className="text-xs text-slate-400 font-mono">{rule.assigneeId}</div>}</td>
+                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap"><div>{rule.sourceName || t('useGlobalDefault')}</div>{rule.sourceId && <div className="text-xs text-slate-400 font-mono">{rule.sourceId}</div>}</td>
+                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap"><div>{rule.statusName || t('useGlobalDefault')}</div>{rule.statusId && <div className="text-xs text-slate-400 font-mono">{rule.statusId}</div>}</td>
+                    <td className="px-4 py-3"><button onClick={() => handleToggle(rule)} className={`text-xs px-2 py-0.5 rounded-full font-medium border transition-colors ${rule.isActive ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100' : 'bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100'}`}>{rule.isActive ? t('active') : t('inactive')}</button></td>
+                    <td className="px-4 py-3"><div className="flex items-center gap-2"><button onClick={() => openEdit(rule)} className="text-xs text-indigo-600 hover:text-indigo-700 border border-indigo-200 px-2 py-1 rounded">{t('edit')}</button><button onClick={() => handleDelete(rule.id, rule.name)} className="text-xs text-red-500 hover:text-red-700 border border-red-200 px-2 py-1 rounded">{t('delete')}</button></div></td>
                   </tr>
                 ))}
               </tbody>

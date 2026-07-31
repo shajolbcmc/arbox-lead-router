@@ -13,6 +13,7 @@ const NAV: Array<{ href: string; labelKey: TranslationKey; icon: string }> = [
   { href: '/settings',          labelKey: 'settings',      icon: '⚙' },
   { href: '/settings/branches', labelKey: 'branchManager', icon: '▦' },
   { href: '/settings/routing',  labelKey: 'routingRules',  icon: '⇄' },
+  { href: '/settings/courses',  labelKey: 'courseManagement', icon: '◫' },
 ];
 
 export default function Sidebar() {

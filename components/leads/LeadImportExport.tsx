@@ -5,6 +5,7 @@ import { useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Button from '@/components/ui/Button';
 import type { ToastType } from '@/components/ui/ToastContainer';
+import { useI18n } from '@/lib/i18n/useI18n';
 
 interface Props {
   onImported: () => void;
@@ -16,6 +17,7 @@ export default function LeadImportExport({ onImported, addToast }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [sendToArbox, setSendToArbox] = useState(false);
   const [importing, setImporting] = useState(false);
+  const { t, formatStatus } = useI18n();
 
   const exportLeads = () => {
     const params = new URLSearchParams();
@@ -40,24 +42,24 @@ export default function LeadImportExport({ onImported, addToast }: Props) {
       const data = await response.json();
 
       if (!response.ok || !data.success) {
-        addToast(data.error || 'CSV import failed.', 'error');
+        addToast(data.error || t('csvImportFailed'), 'error');
         return;
       }
 
       const summary = data.data?.summary ?? {};
       const parts = [
-        `${summary.total ?? 0} total`,
-        summary.pending ? `${summary.pending} pending` : '',
-        summary.sent ? `${summary.sent} sent` : '',
-        summary.duplicate ? `${summary.duplicate} duplicate` : '',
-        summary.invalid ? `${summary.invalid} invalid` : '',
-        summary.failed ? `${summary.failed} failed` : '',
+        t('csvRowsTotal', { count: summary.total ?? 0 }),
+        summary.pending ? `${summary.pending} ${formatStatus('pending')}` : '',
+        summary.sent ? `${summary.sent} ${formatStatus('sent')}` : '',
+        summary.duplicate ? `${summary.duplicate} ${formatStatus('duplicate')}` : '',
+        summary.invalid ? `${summary.invalid} ${formatStatus('invalid')}` : '',
+        summary.failed ? `${summary.failed} ${formatStatus('failed')}` : '',
       ].filter(Boolean);
 
-      addToast(`CSV import complete: ${parts.join(', ')}.`, 'success');
+      addToast(t('csvImportComplete', { summary: parts.join(', ') }), 'success');
       onImported();
     } catch {
-      addToast('CSV import failed. Please try again.', 'error');
+      addToast(t('csvImportTryAgain'), 'error');
     } finally {
       setImporting(false);
       if (fileRef.current) fileRef.current.value = '';
@@ -73,7 +75,7 @@ export default function LeadImportExport({ onImported, addToast }: Props) {
           onChange={event => setSendToArbox(event.target.checked)}
           className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
         />
-        Send imported leads to Arbox
+        {t('sendImportedToArbox')}
       </label>
 
       <input
@@ -93,11 +95,11 @@ export default function LeadImportExport({ onImported, addToast }: Props) {
         loading={importing}
         onClick={() => fileRef.current?.click()}
       >
-        Import CSV
+        {t('importCsv')}
       </Button>
 
       <Button type="button" variant="secondary" onClick={exportLeads}>
-        Export CSV
+        {t('exportCsv')}
       </Button>
     </div>
   );

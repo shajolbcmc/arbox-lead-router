@@ -4,13 +4,13 @@ import type { AppSettings } from '@/lib/types';
 // TODO: Add AES-256-GCM encryption-at-rest for secret values before production.
 
 const SECRET_KEYS: (keyof AppSettings)[] = [
-  'arboxApiKey', 'facebookAppSecret', 'googlePrivateKey', 'webhookSecret',
+  'arboxApiKey', 'facebookAppSecret', 'googlePrivateKey', 'webhookSecret', 'smtpPassword',
 ];
 
 export const MASK = '••••••••';
 
 const DEFAULTS: AppSettings = {
-  appLanguage: 'en',
+  appLanguage: 'he',
   arboxBaseUrl: 'https://arboxserver.arboxapp.com/api/public/v3',
   arboxApiKey: '',
   arboxAuthType: 'api-key',
@@ -24,6 +24,9 @@ const DEFAULTS: AppSettings = {
   facebookVerifyToken: '', facebookAppSecret: '', facebookPageId: '', facebookFormIds: '',
   googleSheetsEnabled: 'false', googleSheetsId: '', googleSheetsName: 'Leads',
   googleServiceEmail: '', googlePrivateKey: '', webhookSecret: '',
+  smtpEnabled: 'false', smtpHost: 'smtp.gmail.com', smtpPort: '465', smtpSecure: 'true',
+  smtpUsername: '', smtpPassword: '', smtpFromName: 'מערכת ניהול לידים',
+  smtpFromEmail: '', smtpRecipients: '',
 };
 
 type StringSettingKey = Exclude<keyof AppSettings, 'appLanguage'>;
@@ -42,9 +45,7 @@ export async function getSettings(): Promise<AppSettings> {
 
   const result: AppSettings = { ...DEFAULTS };
 
-  if (map.appLanguage !== undefined) {
-    result.appLanguage = map.appLanguage === 'he' ? 'he' : 'en';
-  }
+  result.appLanguage = 'he';
 
   for (const key of STRING_SETTING_KEYS) {
     const value = map[key];
@@ -60,8 +61,10 @@ export async function getSetting(key: keyof AppSettings): Promise<string> {
 }
 
 export async function saveSettings(updates: Partial<AppSettings>): Promise<void> {
+  const normalizedUpdates: Partial<AppSettings> = { ...updates, appLanguage: 'he' };
+
   await Promise.all(
-    Object.entries(updates).map(([key, value]) => {
+    Object.entries(normalizedUpdates).map(([key, value]) => {
       const isSecret = SECRET_KEYS.includes(key as keyof AppSettings);
       return prisma.appSetting.upsert({
         where: { key },

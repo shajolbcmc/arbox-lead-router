@@ -19,6 +19,10 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
+function stringValue(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
 function buildBase(source: LeadSource): Omit<LeadData, 'fullName' | 'firstName' | 'lastName' | 'phone' | 'email' | 'rawPayload'> {
   return {
     source,
@@ -28,6 +32,8 @@ function buildBase(source: LeadSource): Omit<LeadData, 'fullName' | 'firstName' 
     formName: '',
     city: '',
     selectedBranch: '',
+    courseId: '',
+    courseName: '',
     resolvedBranchId: '',
     resolvedBranchName: '',
     message: '',
@@ -94,11 +100,13 @@ export function normalizeWebsitePayload(payload: WebsiteFormPayload): LeadData {
   };
 }
 
-export function normalizeManualPayload(payload: Record<string, string>): LeadData {
-  const fullName = payload.fullName || `${payload.firstName ?? ''} ${payload.lastName ?? ''}`.trim();
+export function normalizeManualPayload(payload: Record<string, unknown>): LeadData {
+  const fullName = stringValue(payload.fullName)
+    || `${stringValue(payload.firstName)} ${stringValue(payload.lastName)}`.trim();
   const { firstName, lastName } = splitName(fullName);
-  const phone = normalizePhone(payload.phone ?? '');
-  const email = normalizeEmail(payload.email ?? '');
+  const phone = normalizePhone(stringValue(payload.phone));
+  const email = normalizeEmail(stringValue(payload.email));
+  const source = stringValue(payload.source) as LeadSource;
 
   return {
     ...buildBase('manual'),
@@ -108,13 +116,15 @@ export function normalizeManualPayload(payload: Record<string, string>): LeadDat
     phone,
     email,
     campaignId: '',
-    campaignName: payload.campaignName || '',
+    campaignName: stringValue(payload.campaignName),
     formId: '',
-    formName: payload.formName || '',
-    city: payload.city || '',
-    selectedBranch: payload.selectedBranch || '',
-    message: payload.message || '',
-    source: (payload.source as LeadSource) || 'manual',
-    rawPayload: payload as unknown as Record<string, unknown>,
+    formName: stringValue(payload.formName),
+    city: stringValue(payload.city),
+    selectedBranch: stringValue(payload.selectedBranch),
+    courseId: stringValue(payload.courseId),
+    courseName: '',
+    message: stringValue(payload.message),
+    source: source || 'manual',
+    rawPayload: payload,
   };
 }

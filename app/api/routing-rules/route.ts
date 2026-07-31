@@ -5,9 +5,24 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+async function validateDestination(arboxAccountId: string, branchId: string) {
+  const branch = await prisma.branch.findFirst({
+    where: {
+      id: branchId,
+      arboxAccountId,
+      isActive: true,
+      arboxAccount: { isActive: true },
+    },
+  });
+  return Boolean(branch);
+}
+
 export async function GET() {
   const rules = await prisma.routingRule.findMany({
-    include: { branch: true },
+    include: {
+      branch: true,
+      arboxAccount: { select: { id: true, name: true, isActive: true } },
+    },
     orderBy: { priority: 'desc' },
   });
   return NextResponse.json({ success: true, data: rules });
@@ -20,10 +35,18 @@ export async function POST(request: NextRequest) {
   const operator = text(body.operator);
   const value = text(body.value);
   const branchId = text(body.branchId);
+  const arboxAccountId = text(body.arboxAccountId);
 
-  if (!name || !field || !operator || !value || !branchId) {
+  if (!name || !field || !operator || !value || !branchId || !arboxAccountId) {
     return NextResponse.json(
-      { success: false, error: 'name, field, operator, value, and branchId are required.' },
+      { success: false, error: 'נדרשים שם, שדה, אופרטור, ערך, חשבון Arbox וסניף יעד.' },
+      { status: 400 }
+    );
+  }
+
+  if (!await validateDestination(arboxAccountId, branchId)) {
+    return NextResponse.json(
+      { success: false, error: 'הסניף אינו שייך לחשבון Arbox שנבחר או שאחד מהם אינו פעיל.' },
       { status: 400 }
     );
   }
@@ -36,6 +59,7 @@ export async function POST(request: NextRequest) {
       operator,
       value,
       branchId,
+      arboxAccountId,
       assigneeId: text(body.assigneeId),
       assigneeName: text(body.assigneeName),
       sourceId: text(body.sourceId),
@@ -46,7 +70,7 @@ export async function POST(request: NextRequest) {
       commentOverride: text(body.commentOverride),
       isActive: body.isActive !== false,
     },
-    include: { branch: true },
+    include: { branch: true, arboxAccount: { select: { id: true, name: true, isActive: true } } },
   });
 
   return NextResponse.json({ success: true, data: rule }, { status: 201 });

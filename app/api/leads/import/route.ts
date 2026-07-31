@@ -6,8 +6,11 @@ import { validateLead } from '@/lib/modules/lead-validator';
 import { checkDuplicate } from '@/lib/modules/duplicate-checker';
 import { resolveRoute } from '@/lib/modules/routing-engine';
 import { processLead } from '@/lib/modules/lead-processor';
+import { resolveCourseForLead } from '@/lib/modules/course-service';
+import { safeLogger } from '@/lib/modules/safe-logger';
 
 type CsvRow = Record<string, string>;
+type ImportResult = { success: boolean; leadId: string; status: string; message: string };
 
 const MAX_IMPORT_ROWS = 500;
 
@@ -91,6 +94,8 @@ async function saveImportedLeadOnly(payload: Record<string, string>) {
     ? await resolveRoute(lead)
     : {
         matched: false,
+        arboxAccountId: '',
+        arboxAccountName: '',
         branchId: '',
         branchName: '',
         assigneeId: '',
@@ -103,6 +108,16 @@ async function saveImportedLeadOnly(payload: Record<string, string>) {
         commentOverride: '',
         ruleName: '',
       };
+  let course = { courseId: null as string | null, courseName: '' };
+  try {
+    course = await resolveCourseForLead(lead);
+  } catch (error) {
+    safeLogger.warn('csv-import', 'Course resolution failed', {
+      message: error instanceof Error ? error.message : 'unknown',
+      campaignId: lead.campaignId,
+      campaignName: lead.campaignName,
+    });
+  }
 
   const status = !validation.valid ? 'invalid' : dup.isDuplicate ? 'duplicate' : 'pending';
   const errorMessage = !validation.valid
@@ -123,6 +138,10 @@ async function saveImportedLeadOnly(payload: Record<string, string>) {
       formName: lead.formName,
       city: lead.city,
       selectedBranch: lead.selectedBranch,
+      courseId: course.courseId,
+      courseName: course.courseName,
+      resolvedArboxAccountId: route.arboxAccountId || null,
+      resolvedArboxAccountName: route.arboxAccountName,
       resolvedBranchId: route.branchId,
       resolvedBranchName: route.branchName,
       resolvedAssigneeId: route.assigneeId,
@@ -148,13 +167,13 @@ async function saveImportedLeadOnly(payload: Record<string, string>) {
       step: 'csv-import',
       status,
       message: status === 'pending'
-        ? 'Imported to dashboard only. Not sent to Arbox.'
+        ? 'הליד יובא ללוח הבקרה בלבד ולא נשלח לארבוקס.'
         : errorMessage,
-      metadata: JSON.stringify({ importedOnly: true, ruleName: route.ruleName }),
+      metadata: JSON.stringify({ importedOnly: true, ruleName: route.ruleName, arboxAccountId: route.arboxAccountId, arboxAccountName: route.arboxAccountName }),
     },
   });
 
-  return { success: status === 'pending', leadId: saved.id, status, message: errorMessage || 'Imported.' };
+  return { success: status === 'pending', leadId: saved.id, status, message: errorMessage || 'יובא.' };
 }
 
 export async function POST(request: NextRequest) {
@@ -162,25 +181,25 @@ export async function POST(request: NextRequest) {
   try {
     formData = await request.formData();
   } catch {
-    return NextResponse.json({ success: false, error: 'Invalid form data.' }, { status: 400 });
+    return NextResponse.json({ success: false, error: 'נתוני הטופס אינם תקינים.' }, { status: 400 });
   }
 
   const file = formData.get('file');
   const sendToArbox = formData.get('sendToArbox') === 'true';
 
   if (!(file instanceof File)) {
-    return NextResponse.json({ success: false, error: 'CSV file is required.' }, { status: 400 });
+    return NextResponse.json({ success: false, error: 'נדרש קובץ CSV.' }, { status: 400 });
   }
 
   const rows = parseCsv(await file.text());
   if (rows.length === 0) {
-    return NextResponse.json({ success: false, error: 'CSV has no importable rows.' }, { status: 400 });
+    return NextResponse.json({ success: false, error: 'קובץ ה־CSV אינו מכיל שורות שניתן לייבא.' }, { status: 400 });
   }
   if (rows.length > MAX_IMPORT_ROWS) {
-    return NextResponse.json({ success: false, error: `Import limit is ${MAX_IMPORT_ROWS} rows per file.` }, { status: 400 });
+    return NextResponse.json({ success: false, error: `ניתן לייבא עד ${MAX_IMPORT_ROWS} שורות בכל קובץ.` }, { status: 400 });
   }
 
-  const results = [];
+  const results: ImportResult[] = [];
   for (const row of rows) {
     const payload = mapCsvRowToManualPayload(row);
     const result = sendToArbox
@@ -201,6 +220,6 @@ export async function POST(request: NextRequest) {
   return NextResponse.json({
     success: true,
     data: { summary, results },
-    message: `Imported ${summary.total} lead${summary.total === 1 ? '' : 's'}.`,
+    message: `יובאו ${summary.total} לידים.`,
   });
 }

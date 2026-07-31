@@ -16,6 +16,10 @@ export interface LeadData {
   formName: string;
   city: string;
   selectedBranch: string;
+  courseId?: string;
+  courseName?: string;
+  resolvedArboxAccountId?: string;
+  resolvedArboxAccountName?: string;
   resolvedBranchId: string;
   resolvedBranchName: string;
   resolvedAssigneeId?: string;
@@ -43,8 +47,24 @@ export interface DuplicateResult {
   existingLeadId?: string;
 }
 
+export interface ManualDestinationSelection {
+  arboxAccountId: string;
+  branchId: string;
+  assigneeId: string;
+  sourceId: string;
+  statusId: string;
+}
+
+export interface CourseResolution {
+  courseId: string | null;
+  courseName: string;
+  mappingId?: string;
+}
+
 export interface RoutingResult {
   matched: boolean;
+  arboxAccountId: string;
+  arboxAccountName: string;
   branchId: string;
   branchName: string;
   assigneeId: string;
@@ -110,6 +130,23 @@ export interface ArboxErrorResponse {
   [key: string]: unknown;
 }
 
+export interface ArboxAccountConfig {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  authType: string;
+  headerName: string;
+  endpoint: string;
+  defaultSourceId: string;
+  defaultStatusId: string;
+  defaultAssigneeId: string;
+  allowSms: string;
+  allowEmail: string;
+  isActive: boolean;
+  isDefault: boolean;
+}
+
 export interface ArboxClientConfig {
   baseUrl: string;
   authType: 'bearer' | 'api-key' | 'custom';
@@ -129,6 +166,8 @@ export interface RoutingRuleConfig {
   field: RoutingField;
   operator: RoutingOperator;
   value: string;
+  arboxAccountId: string;
+  arboxAccountName?: string;
   branchId: string;
   branchName?: string;
   assigneeId: string;
@@ -165,6 +204,15 @@ export interface AppSettings {
   googleServiceEmail: string;
   googlePrivateKey: string;
   webhookSecret: string;
+  smtpEnabled: string;
+  smtpHost: string;
+  smtpPort: string;
+  smtpSecure: string;
+  smtpUsername: string;
+  smtpPassword: string;
+  smtpFromName: string;
+  smtpFromEmail: string;
+  smtpRecipients: string;
 }
 
 // Facebook webhook types
@@ -220,6 +268,8 @@ export interface SheetLogRow {
   source: string;
   campaignName: string;
   formName: string;
+  resolvedArboxAccountId?: string;
+  resolvedArboxAccountName?: string;
   resolvedBranchId: string;
   resolvedBranchName: string;
   arboxStatus: string;

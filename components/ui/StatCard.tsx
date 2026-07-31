@@ -4,6 +4,7 @@
 interface Props {
   label: string;
   value: number;
+  suffix?: string;
   color?: 'default' | 'green' | 'red' | 'amber' | 'slate' | 'blue';
 }
 
@@ -16,12 +17,12 @@ const COLOR_MAP: Record<string, { value: string; border: string; bg: string }> =
   blue:    { value: 'text-blue-700',    border: 'border-blue-200',    bg: 'bg-blue-50'    },
 };
 
-export default function StatCard({ label, value, color = 'default' }: Props) {
+export default function StatCard({ label, value, suffix = '', color = 'default' }: Props) {
   const c = COLOR_MAP[color];
   return (
     <div className={`rounded-xl border ${c.border} ${c.bg} px-5 py-4`}>
       <p className="text-sm font-medium text-slate-500">{label}</p>
-      <p className={`mt-1 text-3xl font-bold tabular-nums ${c.value}`}>{value.toLocaleString()}</p>
+      <p className={`mt-1 text-3xl font-bold tabular-nums ${c.value}`}>{value.toLocaleString()}{suffix}</p>
     </div>
   );
 }

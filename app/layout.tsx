@@ -1,16 +1,15 @@
-// app/layout.tsx
 import type { Metadata } from 'next';
 import './globals.css';
 import Sidebar from '@/components/layout/Sidebar';
 
 export const metadata: Metadata = {
-  title: 'Arbox Lead Router',
-  description: 'Rule-based lead routing automation for Arbox',
+  title: 'מערכת ניהול לידים לארבוקס',
+  description: 'מערכת ניתוב וניהול לידים לארבוקס',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="he" dir="rtl">
       <body className="bg-slate-50 text-slate-900 antialiased">
         <div className="flex min-h-screen">
           <Sidebar />

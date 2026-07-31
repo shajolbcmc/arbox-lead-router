@@ -7,6 +7,7 @@ import Link from 'next/link';
 import StatusBadge from '@/components/ui/StatusBadge';
 import Button from '@/components/ui/Button';
 import ToastContainer, { useToast } from '@/components/ui/ToastContainer';
+import LeadExportActions from '@/components/leads/LeadExportActions';
 import { useI18n } from '@/lib/i18n/useI18n';
 
 interface Lead {
@@ -18,30 +19,62 @@ interface Lead {
   campaignName: string;
   formName: string;
   city: string;
+  resolvedArboxAccountName: string;
   resolvedBranchId: string;
   resolvedBranchName: string;
+  purchased: boolean;
+  purchaseAmount: string | null;
+  courseId: string | null;
+  courseName: string;
   status: string;
   errorMessage: string;
   createdAt: string;
   updatedAt: string;
 }
 
+interface Course {
+  id: string;
+  name: string;
+  isActive: boolean;
+}
+
 const STATUSES = ['', 'sent', 'failed', 'duplicate', 'invalid', 'pending'];
 const SOURCES  = ['', 'facebook', 'website', 'manual', 'landing_page', 'unknown'];
+
+function maskPhone(phone: string): string {
+  const value = phone.trim();
+  if (value.length <= 5) return value;
+  return `${value.slice(0, 3)}••••${value.slice(-2)}`;
+}
+
+function maskEmail(email: string): string {
+  const value = email.trim();
+  const separator = value.indexOf('@');
+  if (separator <= 0) return value.length <= 4 ? value : `${value.slice(0, 2)}•••`;
+
+  const local = value.slice(0, separator);
+  const domain = value.slice(separator);
+  const visibleLocal = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${visibleLocal}•••${domain}`;
+}
 
 function LeadsContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const { toasts, addToast, removeToast } = useToast();
-  const { t, formatStatus, formatSource, dateLocale } = useI18n();
+  const { t, formatStatus, formatSource, formatOperationalMessage, dateLocale } = useI18n();
 
   const [leads, setLeads] = useState<Lead[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState<string | null>(null);
+  const [savingPurchases, setSavingPurchases] = useState<Record<string, boolean>>({});
+  const [purchaseDrafts, setPurchaseDrafts] = useState<Record<string, string>>({});
+  const [courses, setCourses] = useState<Course[]>([]);
 
   const status = searchParams.get('status') ?? '';
   const source = searchParams.get('source') ?? '';
+  const courseId = searchParams.get('courseId') ?? '';
   const page   = parseInt(searchParams.get('page') ?? '1');
 
   const fetchLeads = useCallback(() => {
@@ -49,20 +82,31 @@ function LeadsContent() {
     const params = new URLSearchParams();
     if (status) params.set('status', status);
     if (source) params.set('source', source);
+    if (courseId) params.set('courseId', courseId);
     params.set('page', String(page));
     params.set('limit', '25');
 
     fetch(`/api/leads?${params}`)
       .then(r => r.json())
       .then(d => {
-        setLeads(d.data ?? []);
+        const nextLeads = d.data ?? [];
+        setLeads(nextLeads);
+        setPurchaseDrafts(Object.fromEntries(
+          nextLeads.map((lead: Lead) => [lead.id, lead.purchaseAmount ?? ''])
+        ));
         setTotal(d.total ?? 0);
         setLoading(false);
       })
       .catch(() => setLoading(false));
-  }, [status, source, page]);
+  }, [status, source, courseId, page]);
 
   useEffect(() => { fetchLeads(); }, [fetchLeads]);
+  useEffect(() => {
+    fetch('/api/courses', { cache: 'no-store' })
+      .then(response => response.json())
+      .then(result => setCourses(result.data ?? []))
+      .catch(() => setCourses([]));
+  }, []);
 
   const setFilter = (key: string, val: string) => {
     const p = new URLSearchParams(searchParams.toString());
@@ -80,7 +124,7 @@ function LeadsContent() {
         addToast(t('leadResent'), 'success');
         fetchLeads();
       } else {
-        addToast(data.message || t('retryFailed'), 'error');
+        addToast(formatOperationalMessage(data.message || t('retryFailed')), 'error');
       }
     } finally {
       setRetrying(null);
@@ -97,6 +141,54 @@ function LeadsContent() {
     fetchLeads();
   };
 
+  const updatePurchase = async (
+    leadId: string,
+    field: 'purchased' | 'purchaseAmount',
+    payload: { purchased?: boolean; purchaseAmount?: string | null }
+  ) => {
+    const currentLead = leads.find(lead => lead.id === leadId);
+    const savingKey = `${leadId}:${field}`;
+    setSavingPurchases(current => ({ ...current, [savingKey]: true }));
+    try {
+      const response = await fetch(`/api/leads/${leadId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        if (field === 'purchaseAmount' && currentLead) {
+          setPurchaseDrafts(current => ({ ...current, [leadId]: currentLead.purchaseAmount ?? '' }));
+        }
+        addToast(result.error || t('purchaseUpdateFailed'), 'error');
+        return;
+      }
+
+      const updated = result.data as Lead;
+      setLeads(current => current.map(lead => lead.id === leadId ? { ...lead, ...updated } : lead));
+      setPurchaseDrafts(current => ({ ...current, [leadId]: updated.purchaseAmount ?? '' }));
+      addToast(t('purchaseUpdated'), 'success');
+    } catch {
+      if (field === 'purchaseAmount' && currentLead) {
+        setPurchaseDrafts(current => ({ ...current, [leadId]: currentLead.purchaseAmount ?? '' }));
+      }
+      addToast(t('purchaseUpdateFailed'), 'error');
+    } finally {
+      setSavingPurchases(current => {
+        const next = { ...current };
+        delete next[savingKey];
+        return next;
+      });
+    }
+  };
+
+  const savePurchaseAmount = (lead: Lead) => {
+    const draft = (purchaseDrafts[lead.id] ?? '').trim();
+    const current = lead.purchaseAmount ?? '';
+    if (draft === current) return;
+    updatePurchase(lead.id, 'purchaseAmount', { purchaseAmount: draft || null });
+  };
+
   return (
     <div className="p-8">
       <ToastContainer toasts={toasts} removeToast={removeToast} />
@@ -107,12 +199,20 @@ function LeadsContent() {
           <h1 className="text-2xl font-bold text-slate-900">{t('leads')}</h1>
           <p className="text-slate-500 text-sm mt-0.5">{total.toLocaleString()} {t('total')}</p>
         </div>
-        <Link
-          href="/leads/new"
-          className="text-sm bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors font-medium"
-        >
-          + {t('newLead')}
-        </Link>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <LeadExportActions
+            status={status}
+            source={source}
+            courseId={courseId}
+            disabled={loading || total === 0}
+          />
+          <Link
+            href="/leads/new"
+            className="text-sm bg-indigo-600 text-white px-4 py-2 rounded-lg hover:bg-indigo-700 transition-colors font-medium"
+          >
+            + {t('newLead')}
+          </Link>
+        </div>
       </div>
 
       {/* Filters */}
@@ -131,7 +231,19 @@ function LeadsContent() {
         >
           {SOURCES.map(s => <option key={s} value={s}>{s ? `${t('source')}: ${formatSource(s)}` : t('allSources')}</option>)}
         </select>
-        {(status || source) && (
+        <select
+          value={courseId}
+          onChange={e => setFilter('courseId', e.target.value)}
+          className="text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+        >
+          <option value="">{t('allCourses')}</option>
+          {courses.map(course => (
+            <option key={course.id} value={course.id}>
+              {course.isActive ? course.name : `${course.name} — ${t('inactive')}`}
+            </option>
+          ))}
+        </select>
+        {(status || source || courseId) && (
           <button
             onClick={() => router.push('/leads')}
             className="text-sm text-slate-500 hover:text-slate-700 border border-slate-200 bg-white px-3 py-1.5 rounded-lg"
@@ -154,8 +266,8 @@ function LeadsContent() {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-100">
-                  {[t('name'), t('phone'), t('email'), t('source'), t('branch'), t('status'), t('error'), t('date'), t('actions')].map(h => (
-                    <th key={h} className="text-left px-4 py-3 text-xs font-medium text-slate-500 uppercase tracking-wide whitespace-nowrap">
+                  {[t('name'), t('phone'), t('email'), t('course'), t('arboxAccount'), t('branch'), t('source'), t('purchase'), t('purchaseAmount'), t('status'), t('error'), t('date'), t('actions')].map(h => (
+                    <th key={h} className="text-left px-2.5 py-2 text-xs font-medium text-slate-500 uppercase tracking-wide whitespace-nowrap">
                       {h}
                     </th>
                   ))}
@@ -164,22 +276,65 @@ function LeadsContent() {
               <tbody className="divide-y divide-slate-50">
                 {leads.map(lead => (
                   <tr key={lead.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">{lead.fullName}</td>
-                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{lead.phone}</td>
-                    <td className="px-4 py-3 text-slate-500 max-w-[160px] truncate">{lead.email}</td>
-                    <td className="px-4 py-3">
+                    <td className="px-2.5 py-2 font-medium text-slate-900 whitespace-nowrap">{lead.fullName}</td>
+                    <td className="px-2.5 py-2 text-slate-600 whitespace-nowrap">
+                      <span title={lead.phone} tabIndex={0} aria-label={lead.phone} className="cursor-help outline-none focus:text-slate-900">
+                        {maskPhone(lead.phone)}
+                      </span>
+                    </td>
+                    <td className="px-2.5 py-2 text-slate-500 max-w-[145px] truncate">
+                      <span title={lead.email} tabIndex={0} aria-label={lead.email} className="cursor-help outline-none focus:text-slate-900">
+                        {maskEmail(lead.email)}
+                      </span>
+                    </td>
+                    <td className="px-2.5 py-2 text-slate-600 whitespace-nowrap max-w-[140px] truncate" title={lead.courseName}>
+                      {lead.courseName || '—'}
+                    </td>
+                    <td className="px-2.5 py-2 text-slate-500 whitespace-nowrap max-w-[140px] truncate" title={lead.resolvedArboxAccountName}>
+                      {lead.resolvedArboxAccountName || '—'}
+                    </td>
+                    <td className="px-2.5 py-2 text-slate-500 whitespace-nowrap">{lead.resolvedBranchName || '—'}</td>
+                    <td className="px-2.5 py-2">
                       <span className="bg-slate-100 text-slate-600 text-xs px-2 py-0.5 rounded">{formatSource(lead.source)}</span>
                     </td>
-                    <td className="px-4 py-3 text-slate-500 whitespace-nowrap">{lead.resolvedBranchName || '—'}</td>
-                    <td className="px-4 py-3"><StatusBadge status={lead.status} /></td>
-                    <td className="px-4 py-3 text-red-500 text-xs max-w-[160px] truncate" title={lead.errorMessage}>
-                      {lead.errorMessage || '—'}
+                    <td className="px-2.5 py-2">
+                      <select
+                        value={lead.purchased ? 'yes' : 'no'}
+                        onChange={event => updatePurchase(lead.id, 'purchased', { purchased: event.target.value === 'yes' })}
+                        disabled={Object.keys(savingPurchases).some(key => key.startsWith(`${lead.id}:`))}
+                        aria-label={t('purchaseForLead', { name: lead.fullName })}
+                        className="w-[70px] rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:opacity-60"
+                      >
+                        <option value="no">{t('no')}</option>
+                        <option value="yes">{t('yes')}</option>
+                      </select>
                     </td>
-                    <td className="px-4 py-3 text-slate-400 whitespace-nowrap text-xs">
+                    <td className="px-2.5 py-2">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={purchaseDrafts[lead.id] ?? ''}
+                        onChange={event => setPurchaseDrafts(current => ({ ...current, [lead.id]: event.target.value }))}
+                        onBlur={() => savePurchaseAmount(lead)}
+                        onKeyDown={event => {
+                          if (event.key === 'Enter') event.currentTarget.blur();
+                        }}
+                        disabled={!lead.purchased || Object.keys(savingPurchases).some(key => key.startsWith(`${lead.id}:`))}
+                        placeholder="0.00"
+                        aria-label={t('purchaseAmountForLead', { name: lead.fullName })}
+                        dir="ltr"
+                        className="w-[92px] rounded border border-slate-200 bg-white px-2 py-1 text-xs tabular-nums text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:bg-slate-50 disabled:text-slate-400"
+                      />
+                    </td>
+                    <td className="px-2.5 py-2"><StatusBadge status={lead.status} /></td>
+                    <td className="px-2.5 py-2 text-red-500 text-xs max-w-[130px] truncate" title={formatOperationalMessage(lead.errorMessage)}>
+                      {lead.errorMessage ? formatOperationalMessage(lead.errorMessage) : '—'}
+                    </td>
+                    <td className="px-2.5 py-2 text-slate-400 whitespace-nowrap text-xs">
                       {new Date(lead.createdAt).toLocaleDateString(dateLocale)}
                     </td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-1.5 whitespace-nowrap">
+                    <td className="px-2.5 py-2">
+                      <div className="flex items-center gap-1 whitespace-nowrap">
                         <Link
                           href={`/leads/${lead.id}`}
                           className="text-xs text-indigo-600 hover:text-indigo-700 border border-indigo-200 px-2 py-1 rounded"

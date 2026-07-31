@@ -34,19 +34,19 @@ async function getSheetsClient() {
   // });
   // return google.sheets({ version: 'v4', auth });
 
-  throw new Error('Google Sheets client not yet configured. Add credentials in /settings.');
+  throw new Error('חיבור Google Sheets אינו מוגדר. יש להזין פרטי גישה בעמוד ההגדרות.');
 }
 
 export async function logLeadToSheets(row: SheetLogRow): Promise<SheetsLogResult> {
   const settings = await getSettings();
 
   if (settings.googleSheetsEnabled !== 'true') {
-    return { success: true, skipped: true, message: 'Google Sheets logging is disabled.' };
+    return { success: true, skipped: true, message: 'הרישום ל־Google Sheets כבוי.' };
   }
 
   if (!settings.googleSheetsId || !settings.googleServiceEmail || !settings.googlePrivateKey) {
     safeLogger.warn('sheets-logger', 'Google Sheets enabled but credentials are missing. Skipping.');
-    return { success: true, skipped: true, message: 'Google Sheets credentials not configured. Skipping.' };
+    return { success: true, skipped: true, message: 'פרטי הגישה ל־Google Sheets אינם מוגדרים ולכן הרישום לא בוצע.' };
   }
 
   try {
@@ -75,12 +75,12 @@ export async function logLeadToSheets(row: SheetLogRow): Promise<SheetsLogResult
     // });
 
     safeLogger.warn('sheets-logger', 'Google Sheets placeholder active — not writing data.', { row });
-    return { success: true, skipped: true, message: 'Google Sheets placeholder: credentials not wired up yet.' };
+    return { success: true, skipped: true, message: 'החיבור ל־Google Sheets אינו פעיל.' };
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
+    const message = err instanceof Error ? err.message : 'שגיאה לא ידועה';
     safeLogger.error('sheets-logger', 'Failed to log to Google Sheets', { message });
     // Important: Sheets failure must NOT fail the lead
-    return { success: false, skipped: false, message: `Sheets error (non-blocking): ${message}` };
+    return { success: false, skipped: false, message: `שגיאה ברישום ל־Google Sheets: ${message}` };
   }
 }
 
@@ -88,12 +88,12 @@ export async function testSheetsConnection(): Promise<{ success: boolean; messag
   const settings = await getSettings();
 
   if (!settings.googleSheetsId || !settings.googleServiceEmail || !settings.googlePrivateKey) {
-    return { success: false, message: 'Spreadsheet ID, service account email, and private key are required.' };
+    return { success: false, message: 'נדרשים Spreadsheet ID, אימייל Service Account ומפתח פרטי.' };
   }
 
   // TODO: Replace with real test once getSheetsClient() is implemented
   return {
     success: false,
-    message: 'Google Sheets integration is not yet wired up. Add real credentials and uncomment the client in sheets-logger.ts.',
+    message: 'החיבור ל־Google Sheets אינו פעיל. יש לבדוק את פרטי הגישה וההרשאות.',
   };
 }

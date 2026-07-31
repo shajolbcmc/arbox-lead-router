@@ -9,11 +9,14 @@ import type {
   ArboxErrorResponse,
   ArboxLeadResource,
   ArboxWrappedResponse,
+  ArboxAccountConfig,
 } from '@/lib/types';
-import { getSettings } from './settings-service';
+import { getActiveArboxAccount, getArboxAccount, getDefaultArboxAccount } from './arbox-account-service';
 import { safeLogger } from './safe-logger';
 
 export interface ArboxResolvedDestination {
+  arboxAccountId: string;
+  arboxAccountName: string;
   locationId: string;
   assigneeId: string;
   sourceId: string;
@@ -54,7 +57,7 @@ function toOptionalInt(value?: string | null): number | undefined {
 
 function toRequiredInt(value: string, fieldName: string): number {
   const parsed = toOptionalInt(value);
-  if (!parsed) throw new Error(`${fieldName} must be a numeric Arbox ID.`);
+  if (!parsed) throw new Error(`${fieldName} חייב להיות מזהה מספרי של Arbox.`);
   return parsed;
 }
 
@@ -68,6 +71,7 @@ const KNOWN_RAW_FIELDS = new Set([
   'phone', 'mobile', 'phone_number', 'email', 'email_address', 'city', 'branch',
   'selected_branch', 'selectedBranch', 'message', 'notes', 'campaign', 'campaign_id',
   'campaign_name', 'campaignName', 'form_id', 'form_name', 'formName', 'source',
+  'arboxAccountId', 'branchId', 'assigneeId', 'sourceId', 'statusId',
   'created_time', 'page_id', 'leadgen_id', 'field_data', 'object', 'entry',
 ]);
 
@@ -110,10 +114,10 @@ function facebookUnknownFieldLines(rawPayload: Record<string, unknown>): string[
   });
 
   const metadata = [
-    ['Facebook Ad ID', value.ad_id],
-    ['Facebook Ad Group ID', value.ad_group_id],
-    ['Facebook Form ID', value.form_id],
-    ['Facebook Lead ID', value.leadgen_id],
+    ['מזהה מודעת Facebook', value.ad_id],
+    ['מזהה קבוצת מודעות Facebook', value.ad_group_id],
+    ['מזהה טופס Facebook', value.form_id],
+    ['מזהה ליד Facebook', value.leadgen_id],
   ]
     .map(([label, raw]) => [label, formatUnknownValue(raw)] as const)
     .filter(([, rendered]) => Boolean(rendered))
@@ -138,33 +142,32 @@ function buildUnknownFieldLines(lead: LeadData): string[] {
 function buildComment(lead: LeadData, commentOverride: string): string | undefined {
   const parts = [
     commentOverride.trim(),
-    lead.message ? `Message: ${lead.message}` : '',
-    lead.source ? `Source: ${lead.source}` : '',
-    lead.campaignName ? `Campaign: ${lead.campaignName}` : '',
-    lead.formName ? `Form: ${lead.formName}` : '',
-    lead.selectedBranch ? `Selected branch: ${lead.selectedBranch}` : '',
+    lead.message ? `הודעה: ${lead.message}` : '',
+    lead.source ? `מקור: ${lead.source}` : '',
+    lead.campaignName ? `קמפיין: ${lead.campaignName}` : '',
+    lead.formName ? `טופס: ${lead.formName}` : '',
+    lead.selectedBranch ? `סניף שנבחר: ${lead.selectedBranch}` : '',
     ...buildUnknownFieldLines(lead),
   ].filter(Boolean);
 
   return parts.length ? parts.join('\n') : undefined;
 }
 
-async function buildLeadPayload(
+function buildLeadPayload(
   lead: LeadData,
-  route: RoutingResult
-): Promise<{ payload: ArboxCreateLeadPayload; resolved: ArboxResolvedDestination }> {
-  const settings = await getSettings();
-
-  const assigneeId = route.assigneeId || settings.arboxDefaultAssigneeId || '';
-  const sourceId = route.sourceId || settings.arboxDefaultSourceId || '';
-  const statusId = route.statusId || settings.arboxDefaultStatusId || '';
+  route: RoutingResult,
+  account: ArboxAccountConfig
+): { payload: ArboxCreateLeadPayload; resolved: ArboxResolvedDestination } {
+  const assigneeId = route.assigneeId || account.defaultAssigneeId || '';
+  const sourceId = route.sourceId || account.defaultSourceId || '';
+  const statusId = route.statusId || account.defaultStatusId || '';
   const campaign = route.campaignOverride.trim() || lead.campaignName || '';
   const comment = route.commentIsFinal
     ? route.commentOverride.trim()
     : (buildComment(lead, route.commentOverride || '') || '');
 
   const payload: ArboxCreateLeadPayload = {
-    first_name: lead.firstName || lead.fullName || 'Unknown',
+    first_name: lead.firstName || lead.fullName || 'לא ידוע',
     last_name: lead.lastName || undefined,
     phone: lead.phone,
     email: lead.email || undefined,
@@ -175,13 +178,15 @@ async function buildLeadPayload(
     assignee_id: toOptionalInt(assigneeId),
     comment: comment || undefined,
     city: lead.city || undefined,
-    allow_sms: yesNo(settings.arboxAllowSms),
-    allow_email: yesNo(settings.arboxAllowEmail),
+    allow_sms: yesNo(account.allowSms),
+    allow_email: yesNo(account.allowEmail),
   };
 
   return {
     payload,
     resolved: {
+      arboxAccountId: account.id,
+      arboxAccountName: account.name,
       locationId: route.branchId,
       assigneeId: payload.assignee_id ? String(payload.assignee_id) : '',
       sourceId: payload.source_id ? String(payload.source_id) : '',
@@ -206,32 +211,45 @@ function extractArboxLeadId(parsed: unknown): string {
 }
 
 export async function sendLeadToArbox(lead: LeadData, route: RoutingResult): Promise<ArboxSendResult> {
-  const settings = await getSettings();
+  const account = route.arboxAccountId
+    ? await getActiveArboxAccount(route.arboxAccountId)
+    : await getDefaultArboxAccount();
 
-  if (!settings.arboxBaseUrl || !settings.arboxApiKey || !settings.arboxEndpoint) {
-    safeLogger.error('arbox-client', 'Arbox API settings are incomplete.', {
-      hasBaseUrl: !!settings.arboxBaseUrl,
-      hasApiKey: !!settings.arboxApiKey,
-      hasEndpoint: !!settings.arboxEndpoint,
+  if (!account) {
+    safeLogger.error('arbox-client', 'No active Arbox account is available.', {
+      requestedAccountId: route.arboxAccountId,
     });
-    return { success: false, error: 'Arbox API settings are incomplete. Please configure them in Settings.' };
+    return { success: false, error: 'לא נמצא חשבון Arbox פעיל עבור יעד הניתוב.' };
+  }
+
+  if (!account.baseUrl || !account.apiKey || !account.endpoint) {
+    safeLogger.error('arbox-client', 'Arbox account API settings are incomplete.', {
+      accountId: account.id,
+      accountName: account.name,
+      hasBaseUrl: !!account.baseUrl,
+      hasApiKey: !!account.apiKey,
+      hasEndpoint: !!account.endpoint,
+    });
+    return { success: false, error: `הגדרות ה־API של חשבון Arbox "${account.name}" אינן מלאות.` };
   }
 
   let payload: ArboxCreateLeadPayload;
   let resolvedDestination: ArboxResolvedDestination;
   try {
-    ({ payload, resolved: resolvedDestination } = await buildLeadPayload(lead, route));
+    ({ payload, resolved: resolvedDestination } = buildLeadPayload(lead, route, account));
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Invalid Arbox lead payload.';
+    const message = err instanceof Error ? err.message : 'נתוני הליד שנשלחו ל־Arbox אינם תקינים.';
     return { success: false, error: message };
   }
 
-  const url = `${settings.arboxBaseUrl.replace(/\/$/, '')}${settings.arboxEndpoint}`;
-  const authHeaders = buildAuthHeader(settings.arboxAuthType, settings.arboxApiKey, settings.arboxHeaderName);
+  const url = `${account.baseUrl.replace(/\/$/, '')}${account.endpoint}`;
+  const authHeaders = buildAuthHeader(account.authType, account.apiKey, account.headerName);
 
   safeLogger.info('arbox-client', 'Sending lead to Arbox', {
     url,
-    authType: settings.arboxAuthType,
+    accountId: account.id,
+    accountName: account.name,
+    authType: account.authType,
     locationId: resolvedDestination.locationId,
     assigneeId: resolvedDestination.assigneeId,
     sourceId: resolvedDestination.sourceId,
@@ -270,20 +288,23 @@ export async function sendLeadToArbox(lead: LeadData, route: RoutingResult): Pro
       resolvedDestination,
     };
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown network error';
+    const message = err instanceof Error ? err.message : 'שגיאת רשת לא ידועה';
     safeLogger.error('arbox-client', 'Network error sending to Arbox', { message });
-    return { success: false, error: `Network error: ${message}`, resolvedDestination };
+    return { success: false, error: `שגיאת רשת: ${message}`, resolvedDestination };
   }
 }
 
-export async function testArboxConnection(): Promise<{ success: boolean; message: string }> {
-  const settings = await getSettings();
-  if (!settings.arboxBaseUrl || !settings.arboxApiKey) {
-    return { success: false, message: 'Base URL and API key are required.' };
+export async function testArboxConnection(accountId?: string): Promise<{ success: boolean; message: string }> {
+  const account = accountId ? await getArboxAccountForLookup(accountId) : await getDefaultArboxAccount();
+  if (!account) {
+    return { success: false, message: 'חשבון Arbox לא נמצא או אינו פעיל.' };
+  }
+  if (!account.baseUrl || !account.apiKey) {
+    return { success: false, message: 'נדרשים Base URL ומפתח API.' };
   }
 
-  const url = `${settings.arboxBaseUrl.replace(/\/$/, '')}/statuses`;
-  const authHeaders = buildAuthHeader(settings.arboxAuthType, settings.arboxApiKey, settings.arboxHeaderName);
+  const url = `${account.baseUrl.replace(/\/$/, '')}/statuses`;
+  const authHeaders = buildAuthHeader(account.authType, account.apiKey, account.headerName);
 
   try {
     const res = await fetch(url, {
@@ -292,7 +313,7 @@ export async function testArboxConnection(): Promise<{ success: boolean; message
       signal: AbortSignal.timeout(10000),
     });
     const rawText = await res.text();
-    if (res.ok) return { success: true, message: `Connected to Arbox. GET /statuses returned HTTP ${res.status}.` };
+    if (res.ok) return { success: true, message: `החיבור לחשבון "${account.name}" הצליח. GET /statuses החזיר HTTP ${res.status}.` };
 
     let detail = '';
     try {
@@ -301,10 +322,10 @@ export async function testArboxConnection(): Promise<{ success: boolean; message
     } catch {
       detail = rawText.slice(0, 120);
     }
-    return { success: false, message: `HTTP ${res.status}. ${detail || 'Check API key and header name.'}` };
+    return { success: false, message: `HTTP ${res.status}. ${detail || 'יש לבדוק את מפתח ה־API ואת שם הכותרת.'}` };
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    return { success: false, message: `Connection failed: ${message}` };
+    const message = err instanceof Error ? err.message : 'שגיאה לא ידועה';
+    return { success: false, message: `בדיקת החיבור נכשלה: ${message}` };
   }
 }
 
@@ -328,11 +349,11 @@ export interface ArboxLookupSection {
 }
 
 const LOOKUP_ENDPOINTS = [
-  { key: 'statuses', title: 'Lead Statuses', endpoint: '/statuses' },
-  { key: 'sources', title: 'Lead Sources', endpoint: '/sources' },
-  { key: 'locations', title: 'Locations / Branches', endpoint: '/locations' },
-  { key: 'lostReasons', title: 'Lost Reasons', endpoint: '/lostReasons' },
-  { key: 'membershipTypes', title: 'Membership / Course Types', endpoint: '/membershipTypes' },
+  { key: 'statuses', title: 'סטטוסים של לידים', endpoint: '/statuses' },
+  { key: 'sources', title: 'מקורות לידים', endpoint: '/sources' },
+  { key: 'locations', title: 'מיקומים / סניפים', endpoint: '/locations' },
+  { key: 'lostReasons', title: 'סיבות לאובדן ליד', endpoint: '/lostReasons' },
+  { key: 'membershipTypes', title: 'סוגי מנוי / קורס', endpoint: '/membershipTypes' },
 ] as const;
 
 function unwrapArboxData(parsed: unknown): unknown[] {
@@ -437,7 +458,7 @@ async function fetchLookupSection(
       title: lookup.title,
       endpoint: lookup.endpoint,
       success: false,
-      message: err instanceof Error ? err.message : 'Unknown error',
+      message: err instanceof Error ? err.message : 'שגיאה לא ידועה',
       items: [],
     };
   }
@@ -472,7 +493,7 @@ async function fetchStaffSection(
         if (item) items.push(item);
       }
     } catch (err) {
-      failures.push(err instanceof Error ? err.message : 'Unknown error');
+      failures.push(err instanceof Error ? err.message : 'שגיאה לא ידועה');
     }
   }
 
@@ -482,38 +503,89 @@ async function fetchStaffSection(
 
   return {
     key: 'users',
-    title: 'Users / Team Members',
+    title: 'משתמשים / אנשי צוות',
     endpoint,
     success: deduped.length > 0 || failures.length < requests.length,
     status: latestStatus || undefined,
-    message: deduped.length > 0 ? '' : failures[0] || 'No staff members returned.',
+    message: deduped.length > 0 ? '' : failures[0] || 'לא הוחזרו אנשי צוות.',
     items: deduped,
   };
 }
 
-export async function fetchArboxLookups(): Promise<{ success: boolean; message: string; sections: ArboxLookupSection[] }> {
-  const settings = await getSettings();
-  if (!settings.arboxBaseUrl || !settings.arboxApiKey) {
-    return { success: false, message: 'Base URL and API key are required.', sections: [] };
-  }
+async function getArboxAccountForLookup(accountId: string): Promise<ArboxAccountConfig | null> {
+  return getArboxAccount(accountId);
+}
 
-  const baseUrl = settings.arboxBaseUrl.replace(/\/$/, '');
-  const authHeaders = buildAuthHeader(settings.arboxAuthType, settings.arboxApiKey, settings.arboxHeaderName);
+interface ArboxLookupResult {
+  success: boolean;
+  message: string;
+  accountId?: string;
+  accountName?: string;
+  sections: ArboxLookupSection[];
+}
 
+async function fetchDestinationSections(account: ArboxAccountConfig): Promise<ArboxLookupSection[]> {
+  const baseUrl = account.baseUrl.replace(/\/$/, '');
+  const authHeaders = buildAuthHeader(account.authType, account.apiKey, account.headerName);
   const statuses = await fetchLookupSection(baseUrl, authHeaders, LOOKUP_ENDPOINTS[0]);
   const sources = await fetchLookupSection(baseUrl, authHeaders, LOOKUP_ENDPOINTS[1]);
   const locations = await fetchLookupSection(baseUrl, authHeaders, LOOKUP_ENDPOINTS[2]);
   const users = await fetchStaffSection(baseUrl, authHeaders, locations.items);
-  const lostReasons = await fetchLookupSection(baseUrl, authHeaders, LOOKUP_ENDPOINTS[3]);
-  const membershipTypes = await fetchLookupSection(baseUrl, authHeaders, LOOKUP_ENDPOINTS[4]);
-  const sections = [statuses, sources, locations, users, lostReasons, membershipTypes];
+  return [statuses, sources, locations, users];
+}
 
+function buildLookupResult(account: ArboxAccountConfig, sections: ArboxLookupSection[]): ArboxLookupResult {
   const successful = sections.filter(section => section.success).length;
   return {
     success: successful > 0,
+    accountId: account.id,
+    accountName: account.name,
     message: successful > 0
-      ? `Fetched ${successful} Arbox lookup section${successful === 1 ? '' : 's'}. Staff assignment uses user_id from /users/allStaffMembers.`
-      : 'Could not fetch Arbox lookup data. Check API key and account permissions.',
+      ? `נטענו ${successful} קבוצות נתונים מחשבון "${account.name}". שיוך איש צוות משתמש ב־user_id שמוחזר מ־/users/allStaffMembers.`
+      : `לא ניתן היה לטעון נתוני Arbox מחשבון "${account.name}". יש לבדוק את מפתח ה־API ואת הרשאות החשבון.`,
     sections,
   };
+}
+
+export async function fetchArboxDestinationLookups(accountId: string): Promise<ArboxLookupResult> {
+  const account = await getActiveArboxAccount(accountId);
+  if (!account) {
+    return { success: false, message: 'חשבון Arbox לא נמצא או אינו פעיל.', sections: [] };
+  }
+  if (!account.baseUrl || !account.apiKey) {
+    return {
+      success: false,
+      message: 'נדרשים Base URL ומפתח API.',
+      accountId: account.id,
+      accountName: account.name,
+      sections: [],
+    };
+  }
+
+  const sections = await fetchDestinationSections(account);
+  return buildLookupResult(account, sections);
+}
+
+export async function fetchArboxLookups(accountId?: string): Promise<ArboxLookupResult> {
+  const account = accountId ? await getArboxAccountForLookup(accountId) : await getDefaultArboxAccount();
+  if (!account) {
+    return { success: false, message: 'חשבון Arbox לא נמצא או אינו פעיל.', sections: [] };
+  }
+  if (!account.baseUrl || !account.apiKey) {
+    return {
+      success: false,
+      message: 'נדרשים Base URL ומפתח API.',
+      accountId: account.id,
+      accountName: account.name,
+      sections: [],
+    };
+  }
+
+  const destinationSections = await fetchDestinationSections(account);
+  const baseUrl = account.baseUrl.replace(/\/$/, '');
+  const authHeaders = buildAuthHeader(account.authType, account.apiKey, account.headerName);
+  const lostReasons = await fetchLookupSection(baseUrl, authHeaders, LOOKUP_ENDPOINTS[3]);
+  const membershipTypes = await fetchLookupSection(baseUrl, authHeaders, LOOKUP_ENDPOINTS[4]);
+
+  return buildLookupResult(account, [...destinationSections, lostReasons, membershipTypes]);
 }

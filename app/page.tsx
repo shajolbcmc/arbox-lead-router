@@ -14,6 +14,9 @@ interface Stats {
   duplicate: number;
   invalid: number;
   pending: number;
+  purchases: number;
+  purchaseAmountTotal: number;
+  purchaseRate: number;
   recent: Array<{
     id: string;
     fullName: string;
@@ -77,6 +80,13 @@ export default function DashboardPage() {
 
       {!loading && stats && (
         <>
+          {/* Purchase summary */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+            <StatCard label={t('purchaseCount')} value={stats.purchases} color="green" />
+            <StatCard label={t('totalPurchaseAmount')} value={stats.purchaseAmountTotal} color="blue" />
+            <StatCard label={t('purchaseConversionRate')} value={stats.purchaseRate} suffix="%" color="amber" />
+          </div>
+
           {/* Stat cards */}
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-8">
             <StatCard label={t('totalLeads')} value={stats.total} color="default" />

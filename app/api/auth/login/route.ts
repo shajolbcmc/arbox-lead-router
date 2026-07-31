@@ -10,7 +10,7 @@ import {
 export async function POST(request: NextRequest) {
   if (!isAuthConfigured()) {
     return NextResponse.json(
-      { success: false, error: 'Admin auth is not configured. Set ADMIN_PASSWORD and ADMIN_SESSION_SECRET.' },
+      { success: false, error: 'גישת המנהל אינה מוגדרת.' },
       { status: 500 }
     );
   }
@@ -19,14 +19,14 @@ export async function POST(request: NextRequest) {
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json({ success: false, error: 'Invalid JSON body.' }, { status: 400 });
+    return NextResponse.json({ success: false, error: 'נתוני הבקשה אינם תקינים.' }, { status: 400 });
   }
 
   if (!body.password || body.password !== process.env.ADMIN_PASSWORD) {
-    return NextResponse.json({ success: false, error: 'Invalid password.' }, { status: 401 });
+    return NextResponse.json({ success: false, error: 'הסיסמה שגויה.' }, { status: 401 });
   }
 
-  const response = NextResponse.json({ success: true, message: 'Logged in.' });
+  const response = NextResponse.json({ success: true, message: 'הכניסה הצליחה.' });
   response.cookies.set({
     name: ADMIN_SESSION_COOKIE,
     value: await createAdminSessionValue(),

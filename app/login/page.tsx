@@ -4,6 +4,7 @@
 import { FormEvent, Suspense, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Button from '@/components/ui/Button';
+import { useI18n } from '@/lib/i18n/useI18n';
 
 function LoginForm() {
   const router = useRouter();
@@ -11,6 +12,7 @@ function LoginForm() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const { t } = useI18n();
 
   const next = searchParams.get('next') || '/';
 
@@ -28,14 +30,14 @@ function LoginForm() {
       const data = await res.json();
 
       if (!res.ok || !data.success) {
-        setError(data.error || 'Login failed.');
+        setError(data.error || t('loginFailed'));
         return;
       }
 
       router.replace(next.startsWith('/') ? next : '/');
       router.refresh();
     } catch {
-      setError('Network error. Please try again.');
+      setError(t('networkErrorTryAgain'));
     } finally {
       setLoading(false);
     }
@@ -43,19 +45,19 @@ function LoginForm() {
 
   return (
     <div className="min-h-screen w-full bg-slate-950 flex items-center justify-center p-6">
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 p-8">
+      <div className="w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 p-8 text-right">
         <div className="mb-8 text-center">
           <div className="mx-auto mb-4 h-12 w-12 rounded-2xl bg-indigo-600 text-white flex items-center justify-center font-bold text-xl">
             A
           </div>
-          <h1 className="text-2xl font-bold text-slate-900">Admin Login</h1>
-          <p className="text-sm text-slate-500 mt-1">Secure access for Arbox Lead Router</p>
+          <h1 className="text-2xl font-bold text-slate-900">{t('loginTitle')}</h1>
+          <p className="text-sm text-slate-500 mt-1">{t('loginDescription')}</p>
         </div>
 
         <form onSubmit={submit} className="space-y-5">
           <div>
             <label htmlFor="password" className="block text-sm font-medium text-slate-700 mb-1">
-              Admin Password
+              {t('adminPassword')}
             </label>
             <input
               id="password"
@@ -63,7 +65,7 @@ function LoginForm() {
               value={password}
               onChange={event => setPassword(event.target.value)}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200"
-              placeholder="Enter admin password"
+              placeholder={t('adminPasswordPlaceholder')}
               autoComplete="current-password"
               required
               autoFocus
@@ -77,12 +79,12 @@ function LoginForm() {
           )}
 
           <Button type="submit" loading={loading} className="w-full">
-            Login
+            {t('loginButton')}
           </Button>
         </form>
 
         <p className="mt-6 text-xs text-slate-400 text-center">
-          Set ADMIN_PASSWORD and ADMIN_SESSION_SECRET in Vercel Environment Variables.
+          {t('authorizedAccessOnly')}
         </p>
       </div>
     </div>

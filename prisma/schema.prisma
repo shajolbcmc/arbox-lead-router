@@ -22,8 +22,10 @@ model Lead {
   formName           String   @default("")
   city               String   @default("")
   selectedBranch     String   @default("")
-  resolvedBranchId    String   @default("")
-  resolvedBranchName  String   @default("")
+  resolvedArboxAccountId   String?
+  resolvedArboxAccountName String   @default("")
+  resolvedBranchId          String   @default("")
+  resolvedBranchName        String   @default("")
   resolvedAssigneeId  String   @default("")
   resolvedAssigneeName String  @default("")
   resolvedSourceId    String   @default("")
@@ -33,6 +35,10 @@ model Lead {
   routingRuleName     String   @default("")
   resolvedCampaign    String   @default("")
   resolvedComment     String   @default("")
+  purchased           Boolean  @default(false)
+  purchaseAmount      Decimal? @db.Decimal(14, 2)
+  courseId             String?
+  courseName           String   @default("")
   message             String   @default("")
   status             String   @default("pending")
   errorMessage       String   @default("")
@@ -41,18 +47,80 @@ model Lead {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
-  events LeadEventLog[]
+  events       LeadEventLog[]
+  arboxAccount ArboxAccount? @relation(fields: [resolvedArboxAccountId], references: [id], onDelete: Restrict)
+  course       Course?       @relation(fields: [courseId], references: [id], onDelete: SetNull)
+
+  @@index([resolvedArboxAccountId])
+  @@index([courseId])
+}
+
+model Course {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  leads            Lead[]
+  campaignMappings CampaignCourseMapping[]
+}
+
+model CampaignCourseMapping {
+  id           String   @id @default(cuid())
+  source       String   @default("")
+  campaignId   String   @default("")
+  campaignName String   @default("")
+  courseId     String
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Restrict)
+
+  @@index([courseId])
+  @@index([source])
+  @@index([campaignId])
+  @@index([campaignName])
+  @@unique([source, campaignId, campaignName])
+}
+
+model ArboxAccount {
+  id                String   @id @default(cuid())
+  name              String
+  baseUrl           String   @default("https://arboxserver.arboxapp.com/api/public/v3")
+  apiKey            String
+  authType          String   @default("api-key")
+  headerName        String   @default("api-key")
+  endpoint          String   @default("/leads")
+  defaultSourceId   String   @default("")
+  defaultStatusId   String   @default("")
+  defaultAssigneeId String   @default("")
+  allowSms          String   @default("yes")
+  allowEmail        String   @default("yes")
+  isActive          Boolean  @default(true)
+  isDefault         Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  branches     Branch[]
+  routingRules RoutingRule[]
+  leads        Lead[]
 }
 
 model Branch {
-  id            String   @id @default(cuid())
-  name          String
-  arboxBranchId String
+  id             String   @id @default(cuid())
+  name           String
+  arboxBranchId  String
+  arboxAccountId String
   isActive      Boolean  @default(true)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
+  arboxAccount ArboxAccount @relation(fields: [arboxAccountId], references: [id], onDelete: Restrict)
   routingRules RoutingRule[]
+
+  @@index([arboxAccountId])
 }
 
 model RoutingRule {
@@ -63,6 +131,7 @@ model RoutingRule {
   operator         String
   value            String
   branchId         String
+  arboxAccountId   String
   assigneeId       String   @default("")
   assigneeName     String   @default("")
   sourceId         String   @default("")
@@ -75,7 +144,10 @@ model RoutingRule {
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
-  branch Branch @relation(fields: [branchId], references: [id])
+  branch       Branch       @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  arboxAccount ArboxAccount @relation(fields: [arboxAccountId], references: [id], onDelete: Restrict)
+
+  @@index([arboxAccountId])
 }
 
 model AppSetting {

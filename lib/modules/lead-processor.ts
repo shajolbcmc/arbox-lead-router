@@ -1,11 +1,13 @@
 import { prisma } from '@/lib/prisma/client';
-import type { LeadData, RoutingResult } from '@/lib/types';
+import type { CourseResolution, LeadData, ManualDestinationSelection, RoutingResult } from '@/lib/types';
 import { validateLead } from './lead-validator';
 import { checkDuplicate } from './duplicate-checker';
-import { resolveRoute } from './routing-engine';
+import { resolveManualRoute, resolveRoute } from './routing-engine';
 import { sendLeadToArbox } from './arbox-client';
 import { logLeadToSheets } from './sheets-logger';
 import { safeLogger } from './safe-logger';
+import { resolveCourseForLead } from './course-service';
+import { sendLeadEmailNotification } from './smtp-notification-service';
 
 export interface ProcessResult {
   success: boolean;
@@ -22,17 +24,87 @@ async function addEvent(leadId: string, step: string, status: string, message: s
 
 function resolvedName(selectedId: string, selectedName: string, actualId: string): string {
   if (!actualId) return '';
-  return selectedId === actualId && selectedName ? selectedName : 'Global default';
+  return selectedId === actualId && selectedName ? selectedName : 'ברירת המחדל של החשבון';
 }
 
-export async function processLead(lead: LeadData): Promise<ProcessResult> {
+async function recordLeadEmailNotification(
+  leadId: string,
+  lead: LeadData,
+  route: RoutingResult,
+  arboxLeadId: string,
+  resolvedAssigneeId?: string
+) {
+  try {
+    const result = await sendLeadEmailNotification({
+      leadId,
+      fullName: lead.fullName,
+      phone: lead.phone,
+      email: lead.email,
+      source: lead.source,
+      campaignId: lead.campaignId,
+      campaignName: lead.campaignName,
+      formName: lead.formName,
+      courseName: lead.courseName || '',
+      arboxAccountName: route.arboxAccountName,
+      branchName: route.branchName,
+      assigneeName: resolvedName(
+        route.assigneeId,
+        route.assigneeName,
+        resolvedAssigneeId || route.assigneeId
+      ),
+      arboxLeadId,
+    });
+
+    if (!result.skipped) {
+      await addEvent(
+        leadId,
+        'email-notification',
+        result.success ? 'success' : 'warn',
+        result.message,
+        { recipientCount: result.recipientCount ?? 0 }
+      );
+    }
+  } catch (error) {
+    safeLogger.warn('email-notification', 'Email notification handling failed', {
+      leadId,
+      message: error instanceof Error ? error.message : 'unknown',
+    });
+    try {
+      await addEvent(
+        leadId,
+        'email-notification',
+        'warn',
+        'שליחת התראת האימייל נכשלה.'
+      );
+    } catch (eventError) {
+      safeLogger.warn('email-notification', 'Email notification event logging failed', {
+        leadId,
+        message: eventError instanceof Error ? eventError.message : 'unknown',
+      });
+    }
+  }
+}
+
+export async function processLead(
+  lead: LeadData,
+  manualDestination?: ManualDestinationSelection
+): Promise<ProcessResult> {
   const validation = validateLead(lead);
   const dup = validation.valid ? await checkDuplicate(lead) : { isDuplicate: false };
+  let course: CourseResolution = { courseId: null, courseName: '' };
+  try {
+    course = await resolveCourseForLead(lead);
+  } catch (error) {
+    safeLogger.warn('lead-processor', 'Course resolution failed', {
+      message: error instanceof Error ? error.message : 'unknown',
+      courseId: lead.courseId,
+    });
+  }
 
   const initialStatus = !validation.valid ? 'invalid' : dup.isDuplicate ? 'duplicate' : 'pending';
   const initialError = !validation.valid
     ? validation.errors.join('; ')
-    : dup.isDuplicate ? `Duplicate of lead ${dup.existingLeadId}` : '';
+    : dup.isDuplicate ? `כפילות של ליד ${dup.existingLeadId}` : '';
 
   const saved = await prisma.lead.create({
     data: {
@@ -48,6 +120,10 @@ export async function processLead(lead: LeadData): Promise<ProcessResult> {
       formName: lead.formName,
       city: lead.city,
       selectedBranch: lead.selectedBranch,
+      courseId: course.courseId,
+      courseName: course.courseName,
+      resolvedArboxAccountId: null,
+      resolvedArboxAccountName: '',
       resolvedBranchId: '',
       resolvedBranchName: '',
       resolvedAssigneeId: '',
@@ -69,22 +145,53 @@ export async function processLead(lead: LeadData): Promise<ProcessResult> {
   const leadId = saved.id;
   safeLogger.info('lead-processor', `Lead saved: ${leadId} [${initialStatus}]`);
 
+  if (course.courseId) {
+    await addEvent(
+      leadId,
+      'course',
+      'resolved',
+      `הקורס שנבחר: ${course.courseName}`,
+      { courseId: course.courseId, courseName: course.courseName, mappingId: course.mappingId }
+    );
+  }
+
   if (!validation.valid) {
     await addEvent(leadId, 'validate', 'invalid', validation.errors.join('; '));
     return { success: false, leadId, status: 'invalid', message: validation.errors.join('; ') };
   }
-  await addEvent(leadId, 'validate', 'passed', 'Validation passed');
+  await addEvent(leadId, 'validate', 'passed', 'אימות הנתונים עבר בהצלחה');
 
   if (dup.isDuplicate) {
-    await addEvent(leadId, 'duplicate-check', 'duplicate', `Duplicate of lead ${dup.existingLeadId}`);
-    return { success: false, leadId, status: 'duplicate', message: `Duplicate of lead ${dup.existingLeadId}` };
+    await addEvent(leadId, 'duplicate-check', 'duplicate', `כפילות של ליד ${dup.existingLeadId}`);
+    return { success: false, leadId, status: 'duplicate', message: `כפילות של ליד ${dup.existingLeadId}` };
   }
-  await addEvent(leadId, 'duplicate-check', 'passed', 'No duplicate found');
+  await addEvent(leadId, 'duplicate-check', 'passed', 'לא נמצאה כפילות');
 
-  const route = await resolveRoute(lead);
+  let route: RoutingResult;
+  try {
+    route = manualDestination
+      ? await resolveManualRoute(manualDestination)
+      : await resolveRoute(lead);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'לא ניתן לקבוע יעד Arbox לליד.';
+    await prisma.lead.update({
+      where: { id: leadId },
+      data: { status: 'failed', errorMessage: message },
+    });
+    await addEvent(leadId, 'routing', 'failed', message, {
+      manualDestination: Boolean(manualDestination),
+      arboxAccountId: manualDestination?.arboxAccountId,
+      branchId: manualDestination?.branchId,
+      assigneeId: manualDestination?.assigneeId,
+    });
+    return { success: false, leadId, status: 'failed', message };
+  }
+
   await prisma.lead.update({
     where: { id: leadId },
     data: {
+      resolvedArboxAccountId: route.arboxAccountId || null,
+      resolvedArboxAccountName: route.arboxAccountName,
       resolvedBranchId: route.branchId,
       resolvedBranchName: route.branchName,
       resolvedAssigneeId: route.assigneeId,
@@ -102,9 +209,11 @@ export async function processLead(lead: LeadData): Promise<ProcessResult> {
     leadId,
     'routing',
     'resolved',
-    `Branch: ${route.branchName} (${route.branchId})${route.assigneeName ? `; Team member: ${route.assigneeName} (${route.assigneeId})` : ''}`,
+    `חשבון Arbox: ${route.arboxAccountName}; סניף: ${route.branchName} (${route.branchId})${route.assigneeName ? `; איש צוות: ${route.assigneeName} (${route.assigneeId})` : ''}`,
     {
       ruleName: route.ruleName,
+      arboxAccountId: route.arboxAccountId,
+      arboxAccountName: route.arboxAccountName,
       branchId: route.branchId,
       branchName: route.branchName,
       assigneeId: route.assigneeId,
@@ -118,6 +227,8 @@ export async function processLead(lead: LeadData): Promise<ProcessResult> {
 
   const routedLead: LeadData = {
     ...lead,
+    resolvedArboxAccountId: route.arboxAccountId,
+    resolvedArboxAccountName: route.arboxAccountName,
     resolvedBranchId: route.branchId,
     resolvedBranchName: route.branchName,
     resolvedAssigneeId: route.assigneeId,
@@ -142,6 +253,8 @@ export async function processLead(lead: LeadData): Promise<ProcessResult> {
       arboxResponse: JSON.stringify(arboxResult.rawResponse ?? {}),
       errorMessage: arboxResult.error ?? '',
       ...(resolved ? {
+        resolvedArboxAccountId: resolved.arboxAccountId,
+        resolvedArboxAccountName: resolved.arboxAccountName,
         resolvedAssigneeId: resolved.assigneeId,
         resolvedAssigneeName: resolvedName(route.assigneeId, route.assigneeName, resolved.assigneeId),
         resolvedSourceId: resolved.sourceId,
@@ -157,12 +270,22 @@ export async function processLead(lead: LeadData): Promise<ProcessResult> {
     leadId,
     'arbox-send',
     newStatus,
-    arboxResult.success ? `Sent. Arbox ID: ${arboxResult.leadId ?? 'unknown'}` : `Error: ${arboxResult.error}`,
+    arboxResult.success ? `נשלח. מזהה Arbox: ${arboxResult.leadId ?? 'לא ידוע'}` : `שגיאה: ${arboxResult.error}`,
     {
       arboxLeadId: arboxResult.leadId,
       destination: arboxResult.resolvedDestination,
     }
   );
+
+  if (arboxResult.success) {
+    await recordLeadEmailNotification(
+      leadId,
+      { ...routedLead, courseName: course.courseName },
+      route,
+      arboxResult.leadId ?? '',
+      resolved?.assigneeId
+    );
+  }
 
   const sheetsResult = await logLeadToSheets({
     timestamp: new Date().toISOString(),
@@ -186,14 +309,14 @@ export async function processLead(lead: LeadData): Promise<ProcessResult> {
     success: arboxResult.success,
     leadId,
     status: newStatus,
-    message: arboxResult.success ? 'Lead sent to Arbox.' : `Failed: ${arboxResult.error}`,
+    message: arboxResult.success ? 'הליד נשלח לארבוקס.' : `השליחה נכשלה: ${arboxResult.error}`,
   };
 }
 
 export async function retryLead(leadId: string): Promise<ProcessResult> {
   const existing = await prisma.lead.findUnique({ where: { id: leadId } });
-  if (!existing) return { success: false, leadId, status: 'not_found', message: 'Lead not found.' };
-  if (existing.status === 'sent') return { success: false, leadId, status: 'sent', message: 'Already sent.' };
+  if (!existing) return { success: false, leadId, status: 'not_found', message: 'הליד לא נמצא.' };
+  if (existing.status === 'sent') return { success: false, leadId, status: 'sent', message: 'הליד כבר נשלח.' };
 
   const lead: LeadData = {
     fullName: existing.fullName,
@@ -208,6 +331,10 @@ export async function retryLead(leadId: string): Promise<ProcessResult> {
     formName: existing.formName,
     city: existing.city,
     selectedBranch: existing.selectedBranch,
+    courseId: existing.courseId || undefined,
+    courseName: existing.courseName,
+    resolvedArboxAccountId: existing.resolvedArboxAccountId || undefined,
+    resolvedArboxAccountName: existing.resolvedArboxAccountName,
     resolvedBranchId: existing.resolvedBranchId,
     resolvedBranchName: existing.resolvedBranchName,
     resolvedAssigneeId: existing.resolvedAssigneeId,
@@ -227,6 +354,8 @@ export async function retryLead(leadId: string): Promise<ProcessResult> {
 
   const route: RoutingResult = {
     matched: Boolean(existing.routingRuleName && existing.routingRuleName !== 'default'),
+    arboxAccountId: existing.resolvedArboxAccountId || '',
+    arboxAccountName: existing.resolvedArboxAccountName,
     branchId: existing.resolvedBranchId,
     branchName: existing.resolvedBranchName,
     assigneeId: existing.resolvedAssigneeId,
@@ -257,7 +386,7 @@ export async function retryLead(leadId: string): Promise<ProcessResult> {
       leadId,
       step: 'retry',
       status: newStatus,
-      message: arboxResult.success ? 'Retry successful.' : `Retry failed: ${arboxResult.error}`,
+      message: arboxResult.success ? 'השליחה החוזרת הצליחה.' : `השליחה החוזרת נכשלה: ${arboxResult.error}`,
       metadata: JSON.stringify({
         arboxLeadId: arboxResult.leadId,
         destination: arboxResult.resolvedDestination,
@@ -265,10 +394,20 @@ export async function retryLead(leadId: string): Promise<ProcessResult> {
     },
   });
 
+  if (arboxResult.success) {
+    await recordLeadEmailNotification(
+      leadId,
+      lead,
+      route,
+      arboxResult.leadId ?? '',
+      arboxResult.resolvedDestination?.assigneeId
+    );
+  }
+
   return {
     success: arboxResult.success,
     leadId,
     status: newStatus,
-    message: arboxResult.success ? 'Lead resent.' : `Retry failed: ${arboxResult.error}`,
+    message: arboxResult.success ? 'הליד נשלח מחדש.' : `השליחה החוזרת נכשלה: ${arboxResult.error}`,
   };
 }

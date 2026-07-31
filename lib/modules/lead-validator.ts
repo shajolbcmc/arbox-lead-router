@@ -8,19 +8,19 @@ export function validateLead(lead: LeadData): ValidationResult {
   const errors: string[] = [];
 
   if (!lead.fullName || lead.fullName.trim().length < 2) {
-    errors.push('Full name is required and must be at least 2 characters.');
+    errors.push('נדרש שם מלא באורך של שני תווים לפחות.');
   }
 
   if (!lead.phone || !PHONE_REGEX.test(lead.phone)) {
-    errors.push('Phone number is required and must be 7–20 digits.');
+    errors.push('נדרש מספר טלפון תקין באורך 7–20 ספרות.');
   }
 
   if (!lead.email || !EMAIL_REGEX.test(lead.email)) {
-    errors.push('A valid email address is required.');
+    errors.push('נדרשת כתובת אימייל תקינה.');
   }
 
   if (!lead.source) {
-    errors.push('Lead source is required.');
+    errors.push('נדרש מקור ליד.');
   }
 
   return {
