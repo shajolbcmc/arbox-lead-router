@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma/client';
 import {
@@ -9,20 +10,38 @@ import {
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+const PURCHASE_STATUSES = new Set(['in_progress', 'purchased', 'not_relevant']);
+
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const format = searchParams.get('format') === 'xlsx' ? 'xlsx' : 'csv';
-  const status = searchParams.get('status') || undefined;
-  const source = searchParams.get('source') || undefined;
-  const courseId = searchParams.get('courseId') || undefined;
+  const status = searchParams.get('status')?.trim() || undefined;
+  const source = searchParams.get('source')?.trim() || undefined;
+  const courseId = searchParams.get('courseId')?.trim() || undefined;
+  const arboxAccountId = searchParams.get('arboxAccountId')?.trim() || undefined;
+  const requestedPurchaseStatus = searchParams.get('purchaseStatus')?.trim() || '';
+  const purchaseStatus = PURCHASE_STATUSES.has(requestedPurchaseStatus) ? requestedPurchaseStatus : undefined;
+  const query = searchParams.get('q')?.trim().slice(0, 120) || undefined;
+  const sort = searchParams.get('sort') === 'oldest' ? 'oldest' : 'newest';
+
+  const where: Prisma.LeadWhereInput = {
+    ...(status ? { status } : {}),
+    ...(source ? { source } : {}),
+    ...(courseId ? { courseId } : {}),
+    ...(arboxAccountId ? { resolvedArboxAccountId: arboxAccountId } : {}),
+    ...(purchaseStatus ? { purchaseStatus } : {}),
+    ...(query ? {
+      OR: [
+        { fullName: { contains: query, mode: 'insensitive' } },
+        { phone: { contains: query } },
+        { email: { contains: query, mode: 'insensitive' } },
+      ],
+    } : {}),
+  };
 
   const leads = await prisma.lead.findMany({
-    where: {
-      ...(status ? { status } : {}),
-      ...(source ? { source } : {}),
-      ...(courseId ? { courseId } : {}),
-    },
-    orderBy: { createdAt: 'desc' },
+    where,
+    orderBy: { createdAt: sort === 'oldest' ? 'asc' : 'desc' },
     select: {
       id: true,
       fullName: true,
@@ -53,18 +72,26 @@ export async function GET(request: NextRequest) {
       resolvedCampaign: true,
       resolvedComment: true,
       purchased: true,
+      purchaseStatus: true,
       purchaseAmount: true,
       status: true,
       errorMessage: true,
       message: true,
       createdAt: true,
       updatedAt: true,
+      notes: {
+        orderBy: { createdAt: 'asc' },
+        select: { content: true, createdAt: true },
+      },
     },
   });
 
   const records: LeadExportRecord[] = leads.map(lead => ({
     ...lead,
     purchaseAmount: lead.purchaseAmount?.toString() ?? null,
+    internalNotes: lead.notes
+      .map(note => `${note.createdAt.toISOString()} — ${note.content}`)
+      .join('\n'),
   }));
 
   const date = new Date().toISOString().slice(0, 10);

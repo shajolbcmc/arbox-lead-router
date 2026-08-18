@@ -30,7 +30,9 @@ export interface LeadExportRecord {
   resolvedCampaign: string;
   resolvedComment: string;
   purchased: boolean;
+  purchaseStatus: string;
   purchaseAmount: string | null;
+  internalNotes: string;
   status: string;
   errorMessage: string;
   message: string;
@@ -57,6 +59,13 @@ const SOURCE_LABELS: Record<string, string> = {
   unknown: 'לא ידוע',
 };
 
+
+const PURCHASE_STATUS_LABELS: Record<string, string> = {
+  in_progress: 'בטיפול',
+  purchased: 'רכש',
+  not_relevant: 'לא רלוונטי',
+};
+
 const STATUS_LABELS: Record<string, string> = {
   pending: 'ממתין',
   sent: 'נשלח',
@@ -71,6 +80,10 @@ function sourceLabel(source: string): string {
 
 function statusLabel(status: string): string {
   return STATUS_LABELS[status] ?? status;
+}
+
+function purchaseStatusLabel(status: string, purchased: boolean): string {
+  return PURCHASE_STATUS_LABELS[status] ?? (purchased ? 'רכש' : 'בטיפול');
 }
 
 function purchaseAmountValue(value: string | null): number | null {
@@ -108,11 +121,12 @@ const EXPORT_COLUMNS: ExportColumn[] = [
   { header: 'כלל ניתוב', width: 24, value: lead => lead.routingRuleName },
   { header: 'קמפיין שנשלח ל-Arbox', width: 30, value: lead => lead.resolvedCampaign },
   { header: 'הערה שנשלחה ל-Arbox', width: 42, value: lead => lead.resolvedComment },
-  { header: 'רכישה', width: 12, value: lead => lead.purchased ? 'כן' : 'לא' },
+  { header: 'סטטוס רכישה', width: 16, value: lead => purchaseStatusLabel(lead.purchaseStatus, lead.purchased) },
   { header: 'סכום רכישה', width: 16, value: lead => purchaseAmountValue(lead.purchaseAmount), kind: 'number' },
   { header: 'סטטוס ליד', width: 16, value: lead => statusLabel(lead.status) },
   { header: 'שגיאה', width: 40, value: lead => lead.errorMessage },
   { header: 'הודעה', width: 40, value: lead => lead.message },
+  { header: 'הערות פנימיות', width: 48, value: lead => lead.internalNotes },
   { header: 'נוצר בתאריך (UTC)', width: 22, value: lead => lead.createdAt, kind: 'date' },
   { header: 'עודכן בתאריך (UTC)', width: 22, value: lead => lead.updatedAt, kind: 'date' },
 ];

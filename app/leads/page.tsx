@@ -1,7 +1,7 @@
 // app/leads/page.tsx
 'use client';
 
-import { useEffect, useState, useCallback, Suspense } from 'react';
+import { type FormEvent, Suspense, useCallback, useEffect, useState } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import StatusBadge from '@/components/ui/StatusBadge';
@@ -19,10 +19,12 @@ interface Lead {
   campaignName: string;
   formName: string;
   city: string;
+  resolvedArboxAccountId: string | null;
   resolvedArboxAccountName: string;
   resolvedBranchId: string;
   resolvedBranchName: string;
   purchased: boolean;
+  purchaseStatus: string;
   purchaseAmount: string | null;
   courseId: string | null;
   courseName: string;
@@ -38,8 +40,15 @@ interface Course {
   isActive: boolean;
 }
 
+interface ArboxAccount {
+  id: string;
+  name: string;
+  isActive: boolean;
+}
+
 const STATUSES = ['', 'sent', 'failed', 'duplicate', 'invalid', 'pending'];
-const SOURCES  = ['', 'facebook', 'website', 'manual', 'landing_page', 'unknown'];
+const SOURCES = ['', 'facebook', 'website', 'manual', 'landing_page', 'unknown'];
+const PURCHASE_STATUSES = ['', 'in_progress', 'purchased', 'not_relevant'];
 
 function maskPhone(phone: string): string {
   const value = phone.trim();
@@ -71,11 +80,25 @@ function LeadsContent() {
   const [savingPurchases, setSavingPurchases] = useState<Record<string, boolean>>({});
   const [purchaseDrafts, setPurchaseDrafts] = useState<Record<string, string>>({});
   const [courses, setCourses] = useState<Course[]>([]);
+  const [accounts, setAccounts] = useState<ArboxAccount[]>([]);
 
   const status = searchParams.get('status') ?? '';
   const source = searchParams.get('source') ?? '';
   const courseId = searchParams.get('courseId') ?? '';
-  const page   = parseInt(searchParams.get('page') ?? '1');
+  const arboxAccountId = searchParams.get('arboxAccountId') ?? '';
+  const purchaseStatus = searchParams.get('purchaseStatus') ?? '';
+  const query = searchParams.get('q') ?? '';
+  const sort = searchParams.get('sort') === 'oldest' ? 'oldest' : 'newest';
+  const page = Math.max(parseInt(searchParams.get('page') ?? '1') || 1, 1);
+  const [searchDraft, setSearchDraft] = useState(query);
+
+  useEffect(() => setSearchDraft(query), [query]);
+
+  const purchaseStatusLabel = (value: string) => {
+    if (value === 'purchased') return t('purchasePurchased');
+    if (value === 'not_relevant') return t('purchaseNotRelevant');
+    return t('purchaseInProgress');
+  };
 
   const fetchLeads = useCallback(() => {
     setLoading(true);
@@ -83,6 +106,10 @@ function LeadsContent() {
     if (status) params.set('status', status);
     if (source) params.set('source', source);
     if (courseId) params.set('courseId', courseId);
+    if (arboxAccountId) params.set('arboxAccountId', arboxAccountId);
+    if (purchaseStatus) params.set('purchaseStatus', purchaseStatus);
+    if (query) params.set('q', query);
+    if (sort === 'oldest') params.set('sort', 'oldest');
     params.set('page', String(page));
     params.set('limit', '25');
 
@@ -98,21 +125,34 @@ function LeadsContent() {
         setLoading(false);
       })
       .catch(() => setLoading(false));
-  }, [status, source, courseId, page]);
+  }, [status, source, courseId, arboxAccountId, purchaseStatus, query, sort, page]);
 
   useEffect(() => { fetchLeads(); }, [fetchLeads]);
   useEffect(() => {
-    fetch('/api/courses', { cache: 'no-store' })
-      .then(response => response.json())
-      .then(result => setCourses(result.data ?? []))
-      .catch(() => setCourses([]));
+    Promise.all([
+      fetch('/api/courses', { cache: 'no-store' }).then(response => response.json()),
+      fetch('/api/arbox-accounts', { cache: 'no-store' }).then(response => response.json()),
+    ])
+      .then(([courseResult, accountResult]) => {
+        setCourses(courseResult.data ?? []);
+        setAccounts(accountResult.data ?? []);
+      })
+      .catch(() => {
+        setCourses([]);
+        setAccounts([]);
+      });
   }, []);
 
   const setFilter = (key: string, val: string) => {
     const p = new URLSearchParams(searchParams.toString());
     if (val) p.set(key, val); else p.delete(key);
-    p.delete('page');
+    if (key !== 'page') p.delete('page');
     router.push(`/leads?${p}`);
+  };
+
+  const handleSearch = (event: FormEvent) => {
+    event.preventDefault();
+    setFilter('q', searchDraft.trim());
   };
 
   const handleRetry = async (id: string) => {
@@ -143,8 +183,8 @@ function LeadsContent() {
 
   const updatePurchase = async (
     leadId: string,
-    field: 'purchased' | 'purchaseAmount',
-    payload: { purchased?: boolean; purchaseAmount?: string | null }
+    field: 'purchaseStatus' | 'purchaseAmount',
+    payload: { purchaseStatus?: string; purchaseAmount?: string | null }
   ) => {
     const currentLead = leads.find(lead => lead.id === leadId);
     const savingKey = `${leadId}:${field}`;
@@ -189,11 +229,14 @@ function LeadsContent() {
     updatePurchase(lead.id, 'purchaseAmount', { purchaseAmount: draft || null });
   };
 
+  const hasFilters = Boolean(
+    status || source || courseId || arboxAccountId || purchaseStatus || query || sort === 'oldest'
+  );
+
   return (
     <div className="p-8">
       <ToastContainer toasts={toasts} removeToast={removeToast} />
 
-      {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">{t('leads')}</h1>
@@ -204,6 +247,10 @@ function LeadsContent() {
             status={status}
             source={source}
             courseId={courseId}
+            arboxAccountId={arboxAccountId}
+            purchaseStatus={purchaseStatus}
+            query={query}
+            sort={sort}
             disabled={loading || total === 0}
           />
           <Link
@@ -215,8 +262,24 @@ function LeadsContent() {
         </div>
       </div>
 
-      {/* Filters */}
-      <div className="flex gap-3 mb-5 flex-wrap">
+      <div className="flex gap-3 mb-5 flex-wrap items-center">
+        <form onSubmit={handleSearch} className="flex items-center gap-2">
+          <input
+            type="search"
+            value={searchDraft}
+            onChange={event => setSearchDraft(event.target.value)}
+            placeholder={t('searchLeadsPlaceholder')}
+            aria-label={t('searchLeads')}
+            className="w-[250px] max-w-full text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+          />
+          <button
+            type="submit"
+            className="text-sm text-slate-700 border border-slate-200 bg-white px-3 py-1.5 rounded-lg hover:bg-slate-50"
+          >
+            {t('search')}
+          </button>
+        </form>
+
         <select
           value={status}
           onChange={e => setFilter('status', e.target.value)}
@@ -224,6 +287,7 @@ function LeadsContent() {
         >
           {STATUSES.map(s => <option key={s} value={s}>{s ? `${t('status')}: ${formatStatus(s)}` : t('allStatuses')}</option>)}
         </select>
+
         <select
           value={source}
           onChange={e => setFilter('source', e.target.value)}
@@ -231,6 +295,7 @@ function LeadsContent() {
         >
           {SOURCES.map(s => <option key={s} value={s}>{s ? `${t('source')}: ${formatSource(s)}` : t('allSources')}</option>)}
         </select>
+
         <select
           value={courseId}
           onChange={e => setFilter('courseId', e.target.value)}
@@ -243,7 +308,42 @@ function LeadsContent() {
             </option>
           ))}
         </select>
-        {(status || source || courseId) && (
+
+        <select
+          value={arboxAccountId}
+          onChange={e => setFilter('arboxAccountId', e.target.value)}
+          className="text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+        >
+          <option value="">{t('allArboxAccounts')}</option>
+          {accounts.map(account => (
+            <option key={account.id} value={account.id}>
+              {account.isActive ? account.name : `${account.name} — ${t('inactive')}`}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={purchaseStatus}
+          onChange={e => setFilter('purchaseStatus', e.target.value)}
+          className="text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+        >
+          {PURCHASE_STATUSES.map(value => (
+            <option key={value} value={value}>
+              {value ? purchaseStatusLabel(value) : t('allPurchaseStatuses')}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={sort}
+          onChange={e => setFilter('sort', e.target.value === 'oldest' ? 'oldest' : '')}
+          className="text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+        >
+          <option value="newest">{t('sortNewest')}</option>
+          <option value="oldest">{t('sortOldest')}</option>
+        </select>
+
+        {hasFilters && (
           <button
             onClick={() => router.push('/leads')}
             className="text-sm text-slate-500 hover:text-slate-700 border border-slate-200 bg-white px-3 py-1.5 rounded-lg"
@@ -253,7 +353,6 @@ function LeadsContent() {
         )}
       </div>
 
-      {/* Table */}
       <div className="bg-white rounded-xl border border-slate-200">
         {loading ? (
           <div className="py-16 text-center text-slate-400 text-sm">{t('loadingLeads')}</div>
@@ -299,14 +398,15 @@ function LeadsContent() {
                     </td>
                     <td className="px-2.5 py-2">
                       <select
-                        value={lead.purchased ? 'yes' : 'no'}
-                        onChange={event => updatePurchase(lead.id, 'purchased', { purchased: event.target.value === 'yes' })}
+                        value={lead.purchaseStatus || (lead.purchased ? 'purchased' : 'in_progress')}
+                        onChange={event => updatePurchase(lead.id, 'purchaseStatus', { purchaseStatus: event.target.value })}
                         disabled={Object.keys(savingPurchases).some(key => key.startsWith(`${lead.id}:`))}
                         aria-label={t('purchaseForLead', { name: lead.fullName })}
-                        className="w-[70px] rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:opacity-60"
+                        className="w-[110px] rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:opacity-60"
                       >
-                        <option value="no">{t('no')}</option>
-                        <option value="yes">{t('yes')}</option>
+                        <option value="in_progress">{t('purchaseInProgress')}</option>
+                        <option value="purchased">{t('purchasePurchased')}</option>
+                        <option value="not_relevant">{t('purchaseNotRelevant')}</option>
                       </select>
                     </td>
                     <td className="px-2.5 py-2">
@@ -319,7 +419,7 @@ function LeadsContent() {
                         onKeyDown={event => {
                           if (event.key === 'Enter') event.currentTarget.blur();
                         }}
-                        disabled={!lead.purchased || Object.keys(savingPurchases).some(key => key.startsWith(`${lead.id}:`))}
+                        disabled={(lead.purchaseStatus || (lead.purchased ? 'purchased' : 'in_progress')) !== 'purchased' || Object.keys(savingPurchases).some(key => key.startsWith(`${lead.id}:`))}
                         placeholder="0.00"
                         aria-label={t('purchaseAmountForLead', { name: lead.fullName })}
                         dir="ltr"
@@ -376,7 +476,6 @@ function LeadsContent() {
           </div>
         )}
 
-        {/* Pagination */}
         {total > 25 && (
           <div className="px-6 py-3 border-t border-slate-100 flex items-center justify-between text-sm text-slate-500">
             <span>{t('pageOf', { page, totalPages: Math.ceil(total / 25) })}</span>

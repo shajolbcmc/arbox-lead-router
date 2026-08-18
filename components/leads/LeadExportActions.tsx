@@ -7,6 +7,10 @@ interface Props {
   status: string;
   source: string;
   courseId: string;
+  arboxAccountId: string;
+  purchaseStatus: string;
+  query: string;
+  sort: string;
   disabled?: boolean;
 }
 
@@ -14,7 +18,16 @@ const actionClass = `inline-flex items-center justify-center rounded-lg border b
   px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50
   focus:outline-none focus:ring-2 focus:ring-indigo-300 aria-disabled:pointer-events-none aria-disabled:opacity-50`;
 
-export default function LeadExportActions({ status, source, courseId, disabled = false }: Props) {
+export default function LeadExportActions({
+  status,
+  source,
+  courseId,
+  arboxAccountId,
+  purchaseStatus,
+  query,
+  sort,
+  disabled = false,
+}: Props) {
   const { t } = useI18n();
 
   const exportBase = useMemo(() => {
@@ -22,8 +35,12 @@ export default function LeadExportActions({ status, source, courseId, disabled =
     if (status) params.set('status', status);
     if (source) params.set('source', source);
     if (courseId) params.set('courseId', courseId);
+    if (arboxAccountId) params.set('arboxAccountId', arboxAccountId);
+    if (purchaseStatus) params.set('purchaseStatus', purchaseStatus);
+    if (query) params.set('q', query);
+    if (sort === 'oldest') params.set('sort', 'oldest');
     return params;
-  }, [status, source, courseId]);
+  }, [status, source, courseId, arboxAccountId, purchaseStatus, query, sort]);
 
   const exportUrl = (format: 'csv' | 'xlsx') => {
     const params = new URLSearchParams(exportBase);

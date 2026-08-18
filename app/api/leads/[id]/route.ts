@@ -1,8 +1,11 @@
-import { Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma/client';
 
 const PURCHASE_AMOUNT_PATTERN = /^\d{1,12}(?:\.\d{1,2})?$/;
+const PURCHASE_STATUSES = new Set(['in_progress', 'purchased', 'not_relevant']);
+
+type PurchaseStatus = 'in_progress' | 'purchased' | 'not_relevant';
 
 function normalizePurchaseAmount(value: unknown): string | null | undefined {
   if (value === undefined) return undefined;
@@ -17,6 +20,12 @@ function normalizePurchaseAmount(value: unknown): string | null | undefined {
   return normalized;
 }
 
+function normalizePurchaseStatus(value: unknown): PurchaseStatus | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim();
+  return PURCHASE_STATUSES.has(normalized) ? normalized as PurchaseStatus : undefined;
+}
+
 export async function GET(
   _req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -24,7 +33,10 @@ export async function GET(
   const { id } = await params;
   const lead = await prisma.lead.findUnique({
     where: { id },
-    include: { events: { orderBy: { createdAt: 'asc' } } },
+    include: {
+      events: { orderBy: { createdAt: 'asc' } },
+      notes: { orderBy: { createdAt: 'desc' } },
+    },
   });
   if (!lead) return NextResponse.json({ success: false, error: 'הליד לא נמצא' }, { status: 404 });
   return NextResponse.json({ success: true, data: lead });
@@ -62,35 +74,77 @@ export async function PATCH(
     }
   }
 
-  if (body.purchased !== undefined) {
-    if (typeof body.purchased !== 'boolean') {
-      return NextResponse.json(
-        { success: false, error: 'ערך הרכישה חייב להיות כן או לא.' },
-        { status: 400 }
-      );
-    }
-    data.purchased = body.purchased;
-    if (!body.purchased) data.purchaseAmount = null;
-  }
+  const hasPurchaseUpdate = body.purchaseStatus !== undefined
+    || body.purchased !== undefined
+    || body.purchaseAmount !== undefined;
 
-  if (body.purchaseAmount !== undefined) {
-    const purchaseAmount = normalizePurchaseAmount(body.purchaseAmount);
-    if (purchaseAmount === undefined) {
-      return NextResponse.json(
-        { success: false, error: 'סכום הרכישה חייב להיות מספר שאינו שלילי עם עד שתי ספרות אחרי הנקודה.' },
-        { status: 400 }
-      );
+  if (hasPurchaseUpdate) {
+    const currentLead = await prisma.lead.findUnique({
+      where: { id },
+      select: { purchaseStatus: true, purchased: true, purchaseAmount: true },
+    });
+    if (!currentLead) {
+      return NextResponse.json({ success: false, error: 'הליד לא נמצא.' }, { status: 404 });
     }
 
-    if (body.purchased === false && purchaseAmount !== null) {
-      return NextResponse.json(
-        { success: false, error: 'לא ניתן לשמור סכום כאשר הרכישה מסומנת כלא.' },
-        { status: 400 }
-      );
+    let requestedStatus: PurchaseStatus | undefined;
+
+    if (body.purchaseStatus !== undefined) {
+      requestedStatus = normalizePurchaseStatus(body.purchaseStatus);
+      if (!requestedStatus) {
+        return NextResponse.json(
+          { success: false, error: 'סטטוס הרכישה שנבחר אינו תקין.' },
+          { status: 400 }
+        );
+      }
     }
 
-    data.purchaseAmount = purchaseAmount;
-    if (purchaseAmount !== null && body.purchased === undefined) data.purchased = true;
+    // Keep compatibility with clients that still send the previous boolean field.
+    if (body.purchased !== undefined) {
+      if (typeof body.purchased !== 'boolean') {
+        return NextResponse.json(
+          { success: false, error: 'ערך הרכישה חייב להיות כן או לא.' },
+          { status: 400 }
+        );
+      }
+      const legacyStatus: PurchaseStatus = body.purchased ? 'purchased' : 'in_progress';
+      if (requestedStatus && requestedStatus !== legacyStatus) {
+        return NextResponse.json(
+          { success: false, error: 'סטטוס הרכישה אינו תואם לערך הרכישה שנשלח.' },
+          { status: 400 }
+        );
+      }
+      requestedStatus = legacyStatus;
+    }
+
+    const effectiveStatus: PurchaseStatus = requestedStatus
+      ?? normalizePurchaseStatus(currentLead.purchaseStatus)
+      ?? (currentLead.purchased ? 'purchased' : 'in_progress');
+
+    if (requestedStatus) {
+      data.purchaseStatus = requestedStatus;
+      data.purchased = requestedStatus === 'purchased';
+      if (requestedStatus !== 'purchased') data.purchaseAmount = null;
+    }
+
+    if (body.purchaseAmount !== undefined) {
+      const purchaseAmount = normalizePurchaseAmount(body.purchaseAmount);
+      if (purchaseAmount === undefined) {
+        return NextResponse.json(
+          { success: false, error: 'סכום הרכישה חייב להיות מספר שאינו שלילי עם עד שתי ספרות אחרי הנקודה.' },
+          { status: 400 }
+        );
+      }
+
+      if (purchaseAmount !== null && effectiveStatus !== 'purchased') {
+        return NextResponse.json(
+          { success: false, error: 'ניתן לשמור סכום רכישה רק כאשר הסטטוס הוא רכש.' },
+          { status: 400 }
+        );
+      }
+
+      data.purchaseAmount = purchaseAmount;
+    }
   }
 
   if (Object.keys(data).length === 0) {

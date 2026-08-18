@@ -36,6 +36,7 @@ model Lead {
   resolvedCampaign    String   @default("")
   resolvedComment     String   @default("")
   purchased           Boolean  @default(false)
+  purchaseStatus      String   @default("in_progress")
   purchaseAmount      Decimal? @db.Decimal(14, 2)
   courseId             String?
   courseName           String   @default("")
@@ -48,11 +49,24 @@ model Lead {
   updatedAt          DateTime @updatedAt
 
   events       LeadEventLog[]
+  notes        LeadNote[]
   arboxAccount ArboxAccount? @relation(fields: [resolvedArboxAccountId], references: [id], onDelete: Restrict)
   course       Course?       @relation(fields: [courseId], references: [id], onDelete: SetNull)
 
   @@index([resolvedArboxAccountId])
   @@index([courseId])
+  @@index([purchaseStatus])
+}
+
+model LeadNote {
+  id        String   @id @default(cuid())
+  leadId    String
+  content   String
+  createdAt DateTime @default(now())
+
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId, createdAt])
 }
 
 model Course {

@@ -18,6 +18,12 @@ interface LeadEvent {
   createdAt: string;
 }
 
+interface LeadNote {
+  id: string;
+  content: string;
+  createdAt: string;
+}
+
 interface Lead {
   id: string;
   fullName: string;
@@ -43,6 +49,7 @@ interface Lead {
   resolvedStatusName: string;
   routingRuleName: string;
   purchased: boolean;
+  purchaseStatus: string;
   purchaseAmount: string | null;
   courseId: string | null;
   courseName: string;
@@ -54,6 +61,7 @@ interface Lead {
   createdAt: string;
   updatedAt: string;
   events: LeadEvent[];
+  notes: LeadNote[];
 }
 
 interface Course {
@@ -79,8 +87,10 @@ export default function LeadDetailPage() {
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
   const [savingPurchase, setSavingPurchase] = useState(false);
-  const [purchasePurchased, setPurchasePurchased] = useState(false);
+  const [purchaseStatus, setPurchaseStatus] = useState('in_progress');
   const [purchaseAmount, setPurchaseAmount] = useState('');
+  const [noteDraft, setNoteDraft] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
   const [courses, setCourses] = useState<Course[]>([]);
   const [selectedCourseId, setSelectedCourseId] = useState('');
   const [savingCourse, setSavingCourse] = useState(false);
@@ -104,7 +114,7 @@ export default function LeadDetailPage() {
       .then(r => r.json())
       .then(d => {
         setLead(d.data);
-        setPurchasePurchased(Boolean(d.data?.purchased));
+        setPurchaseStatus(d.data?.purchaseStatus ?? (d.data?.purchased ? 'purchased' : 'in_progress'));
         setPurchaseAmount(d.data?.purchaseAmount ?? '');
         setSelectedCourseId(d.data?.courseId ?? '');
         setLoading(false);
@@ -135,7 +145,7 @@ export default function LeadDetailPage() {
 
   const handlePurchaseSave = async () => {
     const normalizedAmount = purchaseAmount.trim();
-    if (purchasePurchased && normalizedAmount && !/^\d{1,12}(?:\.\d{1,2})?$/.test(normalizedAmount)) {
+    if (purchaseStatus === 'purchased' && normalizedAmount && !/^\d{1,12}(?:\.\d{1,2})?$/.test(normalizedAmount)) {
       addToast(t('invalidPurchaseAmount'), 'error');
       return;
     }
@@ -146,8 +156,8 @@ export default function LeadDetailPage() {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          purchased: purchasePurchased,
-          purchaseAmount: purchasePurchased ? normalizedAmount || null : null,
+          purchaseStatus,
+          purchaseAmount: purchaseStatus === 'purchased' ? normalizedAmount || null : null,
         }),
       });
       const result = await response.json();
@@ -157,13 +167,46 @@ export default function LeadDetailPage() {
       }
 
       setLead(current => current ? { ...current, ...result.data } : current);
-      setPurchasePurchased(Boolean(result.data.purchased));
+      setPurchaseStatus(result.data.purchaseStatus ?? (result.data.purchased ? 'purchased' : 'in_progress'));
       setPurchaseAmount(result.data.purchaseAmount ?? '');
       addToast(t('purchaseUpdated'), 'success');
     } catch {
       addToast(t('purchaseUpdateFailed'), 'error');
     } finally {
       setSavingPurchase(false);
+    }
+  };
+
+  const handleAddNote = async () => {
+    const content = noteDraft.trim();
+    if (!content) {
+      addToast(t('noteRequired'), 'error');
+      return;
+    }
+
+    setSavingNote(true);
+    try {
+      const response = await fetch(`/api/leads/${id}/notes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        addToast(result.error || t('noteAddFailed'), 'error');
+        return;
+      }
+
+      setLead(current => current ? {
+        ...current,
+        notes: [result.data, ...(current.notes ?? [])],
+      } : current);
+      setNoteDraft('');
+      addToast(t('noteAdded'), 'success');
+    } catch {
+      addToast(t('noteAddFailed'), 'error');
+    } finally {
+      setSavingNote(false);
     }
   };
 
@@ -296,16 +339,17 @@ export default function LeadDetailPage() {
                 <label className="text-sm text-slate-700">
                   <span className="block text-xs font-medium text-slate-500 mb-1">{t('purchase')}</span>
                   <select
-                    value={purchasePurchased ? 'yes' : 'no'}
+                    value={purchaseStatus}
                     onChange={event => {
-                      const nextPurchased = event.target.value === 'yes';
-                      setPurchasePurchased(nextPurchased);
-                      if (!nextPurchased) setPurchaseAmount('');
+                      const nextStatus = event.target.value;
+                      setPurchaseStatus(nextStatus);
+                      if (nextStatus !== 'purchased') setPurchaseAmount('');
                     }}
                     className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   >
-                    <option value="no">{t('no')}</option>
-                    <option value="yes">{t('yes')}</option>
+                    <option value="in_progress">{t('purchaseInProgress')}</option>
+                    <option value="purchased">{t('purchasePurchased')}</option>
+                    <option value="not_relevant">{t('purchaseNotRelevant')}</option>
                   </select>
                 </label>
 
@@ -316,7 +360,7 @@ export default function LeadDetailPage() {
                     inputMode="decimal"
                     value={purchaseAmount}
                     onChange={event => setPurchaseAmount(event.target.value)}
-                    disabled={!purchasePurchased}
+                    disabled={purchaseStatus !== 'purchased'}
                     placeholder="0.00"
                     dir="ltr"
                     className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:bg-slate-50 disabled:text-slate-400"
@@ -329,6 +373,46 @@ export default function LeadDetailPage() {
                 <Button onClick={handlePurchaseSave} loading={savingPurchase} size="sm">
                   {t('savePurchase')}
                 </Button>
+              </div>
+            </div>
+          </div>
+
+          {/* Internal notes */}
+          <div className="bg-white rounded-xl border border-slate-200">
+            <div className="px-5 py-4 border-b border-slate-100">
+              <h2 className="font-semibold text-slate-900">{t('internalNotes')}</h2>
+              <p className="text-xs text-slate-400 mt-1">{t('internalNotesHint')}</p>
+            </div>
+            <div className="px-5 py-4">
+              <textarea
+                value={noteDraft}
+                onChange={event => setNoteDraft(event.target.value)}
+                placeholder={t('notePlaceholder')}
+                rows={3}
+                maxLength={4000}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm resize-y focus:outline-none focus:ring-2 focus:ring-indigo-200"
+              />
+              <div className="mt-3 flex justify-end">
+                <Button onClick={handleAddNote} loading={savingNote} size="sm">
+                  {t('addNote')}
+                </Button>
+              </div>
+
+              <div className="mt-4 border-t border-slate-100 pt-4">
+                {(lead.notes ?? []).length === 0 ? (
+                  <p className="text-sm text-slate-400">{t('noInternalNotes')}</p>
+                ) : (
+                  <div className="space-y-3">
+                    {(lead.notes ?? []).map(note => (
+                      <div key={note.id} className="rounded-lg border border-slate-100 bg-slate-50 px-3 py-3">
+                        <p className="text-sm text-slate-700 whitespace-pre-wrap break-words">{note.content}</p>
+                        <p className="text-xs text-slate-400 mt-2">
+                          {new Date(note.createdAt).toLocaleString(dateLocale)}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           </div>

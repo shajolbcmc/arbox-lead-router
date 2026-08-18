@@ -9,9 +9,9 @@ export async function GET() {
     prisma.lead.count({ where: { status: 'duplicate' } }),
     prisma.lead.count({ where: { status: 'invalid' } }),
     prisma.lead.count({ where: { status: 'pending' } }),
-    prisma.lead.count({ where: { purchased: true } }),
+    prisma.lead.count({ where: { purchaseStatus: 'purchased' } }),
     prisma.lead.aggregate({
-      where: { purchased: true },
+      where: { purchaseStatus: 'purchased' },
       _sum: { purchaseAmount: true },
     }),
     prisma.lead.findMany({
