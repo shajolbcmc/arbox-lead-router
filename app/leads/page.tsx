@@ -8,6 +8,7 @@ import StatusBadge from '@/components/ui/StatusBadge';
 import Button from '@/components/ui/Button';
 import ToastContainer, { useToast } from '@/components/ui/ToastContainer';
 import LeadExportActions from '@/components/leads/LeadExportActions';
+import LeadImportExport from '@/components/leads/LeadImportExport';
 import { useI18n } from '@/lib/i18n/useI18n';
 
 interface Lead {
@@ -243,6 +244,7 @@ function LeadsContent() {
           <p className="text-slate-500 text-sm mt-0.5">{total.toLocaleString()} {t('total')}</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
+          <LeadImportExport onImported={fetchLeads} addToast={addToast} />
           <LeadExportActions
             status={status}
             source={source}
