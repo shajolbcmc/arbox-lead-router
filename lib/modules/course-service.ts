@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma/client';
 import type { CourseResolution, LeadData } from '@/lib/types';
+import { resolveManagedCampaignCourse } from '@/lib/modules/campaign-service';
 
 function normalized(value: string | undefined): string {
   return (value ?? '').trim().toLocaleLowerCase('en-US');
@@ -37,6 +38,14 @@ export async function resolveCourseForLead(lead: LeadData): Promise<CourseResolu
 
   if (!lead.campaignId.trim() && !lead.campaignName.trim()) {
     return { courseId: null, courseName: '' };
+  }
+
+  const managedCampaign = await resolveManagedCampaignCourse(lead);
+  if (managedCampaign?.course) {
+    return {
+      courseId: managedCampaign.course.id,
+      courseName: managedCampaign.course.name,
+    };
   }
 
   const campaignCandidates = [

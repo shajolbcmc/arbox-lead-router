@@ -407,6 +407,14 @@ export default function SettingsPage() {
             <div className="text-xs text-slate-500 mt-0.5">{t('routingRulesDescription')}</div>
           </a>
           <a
+            href="/campaigns"
+            className="block bg-white border border-slate-200 rounded-xl px-5 py-4 hover:border-indigo-300 hover:bg-indigo-50 transition-colors"
+          >
+            <div className="text-lg mb-1">🎯</div>
+            <div className="font-semibold text-slate-900 text-sm">{t('campaignManagement')}</div>
+            <div className="text-xs text-slate-500 mt-0.5">{t('campaignManagementDescription')}</div>
+          </a>
+          <a
             href="/settings/courses"
             className="block bg-white border border-slate-200 rounded-xl px-5 py-4 hover:border-indigo-300 hover:bg-indigo-50 transition-colors"
           >

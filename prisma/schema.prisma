@@ -78,6 +78,30 @@ model Course {
 
   leads            Lead[]
   campaignMappings CampaignCourseMapping[]
+  campaigns        Campaign[]
+}
+
+
+model Campaign {
+  id             String   @id @default(cuid())
+  name           String
+  campaignId     String   @default("")
+  source         String
+  courseId       String?
+  arboxAccountId String?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  course       Course?       @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  arboxAccount ArboxAccount? @relation(fields: [arboxAccountId], references: [id], onDelete: SetNull)
+
+  @@index([source])
+  @@index([campaignId])
+  @@index([name])
+  @@index([courseId])
+  @@index([arboxAccountId])
+  @@unique([source, campaignId, name])
 }
 
 model CampaignCourseMapping {
@@ -120,6 +144,7 @@ model ArboxAccount {
   branches     Branch[]
   routingRules RoutingRule[]
   leads        Lead[]
+  campaigns    Campaign[]
 }
 
 model Branch {

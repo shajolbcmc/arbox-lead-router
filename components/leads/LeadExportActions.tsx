@@ -8,6 +8,7 @@ interface Props {
   source: string;
   courseId: string;
   arboxAccountId: string;
+  managedCampaignId: string;
   purchaseStatus: string;
   query: string;
   sort: string;
@@ -23,6 +24,7 @@ export default function LeadExportActions({
   source,
   courseId,
   arboxAccountId,
+  managedCampaignId,
   purchaseStatus,
   query,
   sort,
@@ -36,11 +38,12 @@ export default function LeadExportActions({
     if (source) params.set('source', source);
     if (courseId) params.set('courseId', courseId);
     if (arboxAccountId) params.set('arboxAccountId', arboxAccountId);
+    if (managedCampaignId) params.set('managedCampaignId', managedCampaignId);
     if (purchaseStatus) params.set('purchaseStatus', purchaseStatus);
     if (query) params.set('q', query);
     if (sort === 'oldest') params.set('sort', 'oldest');
     return params;
-  }, [status, source, courseId, arboxAccountId, purchaseStatus, query, sort]);
+  }, [status, source, courseId, arboxAccountId, managedCampaignId, purchaseStatus, query, sort]);
 
   const exportUrl = (format: 'csv' | 'xlsx') => {
     const params = new URLSearchParams(exportBase);

@@ -47,6 +47,14 @@ interface ArboxAccount {
   isActive: boolean;
 }
 
+interface ManagedCampaign {
+  id: string;
+  name: string;
+  campaignId: string;
+  source: string;
+  isActive: boolean;
+}
+
 const STATUSES = ['', 'sent', 'failed', 'duplicate', 'invalid', 'pending'];
 const SOURCES = ['', 'facebook', 'website', 'manual', 'landing_page', 'unknown'];
 const PURCHASE_STATUSES = ['', 'in_progress', 'purchased', 'not_relevant'];
@@ -82,11 +90,13 @@ function LeadsContent() {
   const [purchaseDrafts, setPurchaseDrafts] = useState<Record<string, string>>({});
   const [courses, setCourses] = useState<Course[]>([]);
   const [accounts, setAccounts] = useState<ArboxAccount[]>([]);
+  const [campaigns, setCampaigns] = useState<ManagedCampaign[]>([]);
 
   const status = searchParams.get('status') ?? '';
   const source = searchParams.get('source') ?? '';
   const courseId = searchParams.get('courseId') ?? '';
   const arboxAccountId = searchParams.get('arboxAccountId') ?? '';
+  const managedCampaignId = searchParams.get('managedCampaignId') ?? '';
   const purchaseStatus = searchParams.get('purchaseStatus') ?? '';
   const query = searchParams.get('q') ?? '';
   const sort = searchParams.get('sort') === 'oldest' ? 'oldest' : 'newest';
@@ -108,6 +118,7 @@ function LeadsContent() {
     if (source) params.set('source', source);
     if (courseId) params.set('courseId', courseId);
     if (arboxAccountId) params.set('arboxAccountId', arboxAccountId);
+    if (managedCampaignId) params.set('managedCampaignId', managedCampaignId);
     if (purchaseStatus) params.set('purchaseStatus', purchaseStatus);
     if (query) params.set('q', query);
     if (sort === 'oldest') params.set('sort', 'oldest');
@@ -126,21 +137,24 @@ function LeadsContent() {
         setLoading(false);
       })
       .catch(() => setLoading(false));
-  }, [status, source, courseId, arboxAccountId, purchaseStatus, query, sort, page]);
+  }, [status, source, courseId, arboxAccountId, managedCampaignId, purchaseStatus, query, sort, page]);
 
   useEffect(() => { fetchLeads(); }, [fetchLeads]);
   useEffect(() => {
     Promise.all([
       fetch('/api/courses', { cache: 'no-store' }).then(response => response.json()),
       fetch('/api/arbox-accounts', { cache: 'no-store' }).then(response => response.json()),
+      fetch('/api/campaigns?includeLeadCounts=false', { cache: 'no-store' }).then(response => response.json()),
     ])
-      .then(([courseResult, accountResult]) => {
+      .then(([courseResult, accountResult, campaignResult]) => {
         setCourses(courseResult.data ?? []);
         setAccounts(accountResult.data ?? []);
+        setCampaigns(campaignResult.data ?? []);
       })
       .catch(() => {
         setCourses([]);
         setAccounts([]);
+        setCampaigns([]);
       });
   }, []);
 
@@ -231,7 +245,7 @@ function LeadsContent() {
   };
 
   const hasFilters = Boolean(
-    status || source || courseId || arboxAccountId || purchaseStatus || query || sort === 'oldest'
+    status || source || courseId || arboxAccountId || managedCampaignId || purchaseStatus || query || sort === 'oldest'
   );
 
   return (
@@ -250,6 +264,7 @@ function LeadsContent() {
             source={source}
             courseId={courseId}
             arboxAccountId={arboxAccountId}
+            managedCampaignId={managedCampaignId}
             purchaseStatus={purchaseStatus}
             query={query}
             sort={sort}
@@ -296,6 +311,19 @@ function LeadsContent() {
           className="text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-200"
         >
           {SOURCES.map(s => <option key={s} value={s}>{s ? `${t('source')}: ${formatSource(s)}` : t('allSources')}</option>)}
+        </select>
+
+        <select
+          value={managedCampaignId}
+          onChange={e => setFilter('managedCampaignId', e.target.value)}
+          className="text-sm border border-slate-200 rounded-lg px-3 py-1.5 bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-200"
+        >
+          <option value="">{t('allCampaigns')}</option>
+          {campaigns.map(campaign => (
+            <option key={campaign.id} value={campaign.id}>
+              {campaign.isActive ? campaign.name : `${campaign.name} — ${t('inactive')}`}
+            </option>
+          ))}
         </select>
 
         <select

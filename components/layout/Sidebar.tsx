@@ -10,6 +10,7 @@ const NAV: Array<{ href: string; labelKey: TranslationKey; icon: string }> = [
   { href: '/',                  labelKey: 'dashboard',     icon: '◈' },
   { href: '/leads',             labelKey: 'leads',         icon: '◎' },
   { href: '/leads/new',         labelKey: 'newLead',       icon: '＋' },
+  { href: '/campaigns',         labelKey: 'campaignManagement', icon: '◉' },
   { href: '/settings',          labelKey: 'settings',      icon: '⚙' },
   { href: '/settings/branches', labelKey: 'branchManager', icon: '▦' },
   { href: '/settings/routing',  labelKey: 'routingRules',  icon: '⇄' },

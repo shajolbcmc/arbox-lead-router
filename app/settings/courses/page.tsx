@@ -210,6 +210,9 @@ export default function CoursesPage() {
         <Link href="/settings" className="text-sm text-slate-500 hover:text-slate-700">{t('backToSettings')}</Link>
         <h1 className="text-2xl font-bold text-slate-900 mt-3">{t('courseManagement')}</h1>
         <p className="text-sm text-slate-500 mt-1">{t('courseManagementDescription')}</p>
+        <Link href="/campaigns" className="inline-block text-sm text-indigo-600 hover:underline mt-2">
+          {t('manageCampaignsSeparately')}
+        </Link>
       </div>
 
       <div className="space-y-7">
