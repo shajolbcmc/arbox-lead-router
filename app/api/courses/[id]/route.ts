@@ -80,7 +80,7 @@ export async function PATCH(
 
   const result = await prisma.course.findUnique({
     where: { id },
-    include: { _count: { select: { leads: true, campaignMappings: true } } },
+    include: { _count: { select: { leads: true, campaigns: true } } },
   });
   return NextResponse.json({ success: true, data: result });
 }

@@ -16,7 +16,7 @@ export async function GET() {
   const data = await prisma.course.findMany({
     orderBy: [{ isActive: 'desc' }, { name: 'asc' }],
     include: {
-      _count: { select: { leads: true, campaignMappings: true } },
+      _count: { select: { leads: true, campaigns: true } },
     },
   });
   return NextResponse.json({ success: true, data });
@@ -49,7 +49,7 @@ export async function POST(request: NextRequest) {
   try {
     const data = await prisma.course.create({
       data: { name, isActive: body.isActive !== false },
-      include: { _count: { select: { leads: true, campaignMappings: true } } },
+      include: { _count: { select: { leads: true, campaigns: true } } },
     });
     return NextResponse.json({ success: true, data }, { status: 201 });
   } catch (error) {
