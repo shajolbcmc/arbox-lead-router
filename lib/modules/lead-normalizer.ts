@@ -115,7 +115,7 @@ export function normalizeManualPayload(payload: Record<string, unknown>): LeadDa
     lastName,
     phone,
     email,
-    campaignId: '',
+    campaignId: stringValue(payload.campaignId),
     campaignName: stringValue(payload.campaignName),
     formId: '',
     formName: stringValue(payload.formName),

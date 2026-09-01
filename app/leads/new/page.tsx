@@ -31,6 +31,16 @@ interface Course {
   isActive: boolean;
 }
 
+interface Campaign {
+  id: string;
+  name: string;
+  campaignId: string;
+  source: string;
+  courseId: string | null;
+  isActive: boolean;
+  course: { id: string; name: string; isActive: boolean } | null;
+}
+
 interface LookupItem {
   id: string;
   name: string;
@@ -51,6 +61,8 @@ const INITIAL = {
   phone: '',
   email: '',
   source: 'manual',
+  managedCampaignId: '',
+  campaignId: '',
   campaignName: '',
   formName: '',
   city: '',
@@ -67,11 +79,12 @@ const INITIAL = {
 export default function NewLeadPage() {
   const router = useRouter();
   const { toasts, addToast, removeToast } = useToast();
-  const { t, formatStatus, formatOperationalMessage } = useI18n();
+  const { t, formatStatus, formatOperationalMessage, formatSource } = useI18n();
   const [form, setForm] = useState(INITIAL);
   const [accounts, setAccounts] = useState<ArboxAccount[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [lookups, setLookups] = useState<LookupSection[]>([]);
   const [loading, setLoading] = useState(false);
   const [destinationLoading, setDestinationLoading] = useState(false);
@@ -83,6 +96,8 @@ export default function NewLeadPage() {
     { value: 'facebook',     label: t('sourceFacebook') },
     { value: 'website',      label: t('sourceWebsite') },
     { value: 'landing_page', label: t('sourceLandingPage') },
+    { value: 'rav_messer',   label: t('sourceRavMesser') },
+    { value: 'other',        label: t('sourceOther') },
     { value: 'unknown',      label: t('sourceUnknown') },
   ], [t]);
 
@@ -143,20 +158,32 @@ export default function NewLeadPage() {
     { value: '', label: t('automaticCourseFromCampaign') },
     ...courses.filter(course => course.isActive).map(course => ({ value: course.id, label: course.name })),
   ];
+  const campaignOptions = [
+    { value: '', label: t('selectManagedCampaign') },
+    ...campaigns
+      .filter(campaign => campaign.isActive)
+      .map(campaign => ({
+        value: campaign.id,
+        label: `${campaign.name}${campaign.campaignId ? ` — ${campaign.campaignId}` : ''}${campaign.source ? ` — ${formatSource(campaign.source)}` : ''}`,
+      })),
+  ];
+  const selectedCampaign = campaigns.find(campaign => campaign.id === form.managedCampaignId);
 
   useEffect(() => {
     const fetchInitialData = async () => {
       setInitialLoading(true);
       try {
-        const [accountsResponse, branchesResponse, coursesResponse] = await Promise.all([
+        const [accountsResponse, branchesResponse, coursesResponse, campaignsResponse] = await Promise.all([
           fetch('/api/arbox-accounts', { cache: 'no-store' }),
           fetch('/api/branches', { cache: 'no-store' }),
           fetch('/api/courses', { cache: 'no-store' }),
+          fetch('/api/campaigns?includeLeadCounts=false', { cache: 'no-store' }),
         ]);
-        const [accountsData, branchesData, coursesData] = await Promise.all([
+        const [accountsData, branchesData, coursesData, campaignsData] = await Promise.all([
           accountsResponse.json(),
           branchesResponse.json(),
           coursesResponse.json(),
+          campaignsResponse.json(),
         ]);
 
         if (!accountsResponse.ok || !accountsData.success || !branchesResponse.ok || !branchesData.success || !coursesResponse.ok || !coursesData.success) {
@@ -166,6 +193,12 @@ export default function NewLeadPage() {
         setAccounts(accountsData.data ?? []);
         setBranches(branchesData.data ?? []);
         setCourses(coursesData.data ?? []);
+        if (campaignsResponse.ok && campaignsData.success) {
+          setCampaigns(campaignsData.data ?? []);
+        } else {
+          setCampaigns([]);
+          addToast(t('failedToLoadCampaigns'), 'error');
+        }
       } catch {
         addToast(t('failedToLoadManualDestination'), 'error');
       } finally {
@@ -211,6 +244,49 @@ export default function NewLeadPage() {
 
   const set = (key: keyof typeof INITIAL) => (value: string) => {
     setForm(current => ({ ...current, [key]: value }));
+  };
+
+  const handleSourceChange = (source: string) => {
+    setForm(current => {
+      const selected = campaigns.find(campaign => campaign.id === current.managedCampaignId);
+      const campaignStillMatches = selected && (!selected.source || selected.source === source);
+      return {
+        ...current,
+        source,
+        ...(campaignStillMatches ? {} : {
+          managedCampaignId: '',
+          campaignId: '',
+          campaignName: '',
+          courseId: selected?.courseId && current.courseId === selected.courseId ? '' : current.courseId,
+        }),
+      };
+    });
+  };
+
+  const handleCampaignChange = (campaignId: string) => {
+    const campaign = campaigns.find(item => item.id === campaignId);
+    if (!campaign) {
+      setForm(current => {
+        const selected = campaigns.find(item => item.id === current.managedCampaignId);
+        return {
+          ...current,
+          managedCampaignId: '',
+          campaignId: '',
+          campaignName: '',
+          courseId: selected?.courseId && current.courseId === selected.courseId ? '' : current.courseId,
+        };
+      });
+      return;
+    }
+
+    setForm(current => ({
+      ...current,
+      managedCampaignId: campaign.id,
+      campaignId: campaign.campaignId,
+      campaignName: campaign.name,
+      source: campaign.source || current.source,
+      courseId: campaign.courseId || current.courseId,
+    }));
   };
 
   const handleAccountChange = (accountId: string) => {
@@ -300,7 +376,21 @@ export default function NewLeadPage() {
             <FormInput label={t('email')} name="email" type="email" value={form.email} onChange={set('email')} required placeholder="name@example.com" />
           </div>
 
-          <Select label={t('source')} name="source" value={form.source} onChange={set('source')} options={sourceOptions} />
+          <Select label={t('source')} name="source" value={form.source} onChange={handleSourceChange} options={sourceOptions} />
+
+          <Select
+            label={t('campaign')}
+            name="managedCampaignId"
+            value={form.managedCampaignId}
+            onChange={handleCampaignChange}
+            options={campaignOptions}
+            hint={selectedCampaign
+              ? t('managedCampaignSelectedHint', {
+                  id: selectedCampaign.campaignId || '—',
+                  course: selectedCampaign.course?.name || t('noCourse'),
+                })
+              : t('managedCampaignSelectionHint')}
+          />
 
           <Select
             label={t('course')}
@@ -312,7 +402,6 @@ export default function NewLeadPage() {
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormInput label={t('campaignName')} name="campaignName" value={form.campaignName} onChange={set('campaignName')} placeholder="קמפיין קיץ" />
             <FormInput label={t('formName')} name="formName" value={form.formName} onChange={set('formName')} placeholder="טופס יצירת קשר ראשי" />
             <FormInput label={t('city')} name="city" value={form.city} onChange={set('city')} placeholder="תל אביב" />
             <FormInput label={t('selectedBranch')} name="selectedBranch" value={form.selectedBranch} onChange={set('selectedBranch')} placeholder="סניף תל אביב" hint={t('usersOwnSelection')} />

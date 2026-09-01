@@ -24,6 +24,14 @@ interface Branch {
   isActive: boolean;
 }
 
+interface Campaign {
+  id: string;
+  name: string;
+  campaignId: string;
+  source: string;
+  isActive: boolean;
+}
+
 interface RoutingRule {
   id: string;
   name: string;
@@ -83,10 +91,11 @@ const EMPTY_FORM = {
 
 export default function RoutingPage() {
   const { toasts, addToast, removeToast } = useToast();
-  const { t } = useI18n();
+  const { t, formatSource } = useI18n();
   const [rules, setRules] = useState<RoutingRule[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [accounts, setAccounts] = useState<ArboxAccount[]>([]);
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [lookups, setLookups] = useState<LookupSection[]>([]);
   const [lookupAccountId, setLookupAccountId] = useState('');
   const [loading, setLoading] = useState(true);
@@ -143,6 +152,20 @@ export default function RoutingPage() {
   const sourceOptions = sources.map(source => ({ value: source.id, label: `${source.name} — ${source.id}` }));
   const statusOptions = statuses.map(status => ({ value: status.id, label: `${status.name} — ${status.id}` }));
   const accountDefaultOption = { value: '', label: t('useGlobalDefault') };
+  const activeCampaignsByName = campaigns
+    .filter(campaign => campaign.isActive && campaign.name)
+    .filter((campaign, index, items) => items.findIndex(item => item.name === campaign.name) === index);
+  const activeCampaignNames = activeCampaignsByName.map(campaign => campaign.name);
+  const campaignOverrideOptions = [
+    { value: '', label: t('keepIncomingCampaign') },
+    ...activeCampaignsByName.map(campaign => ({
+      value: campaign.name,
+      label: `${campaign.name}${campaign.campaignId ? ` — ${campaign.campaignId}` : ''}${campaign.source ? ` — ${formatSource(campaign.source)}` : ''}`,
+    })),
+    ...(form.campaignOverride && !activeCampaignNames.includes(form.campaignOverride)
+      ? [{ value: form.campaignOverride, label: `${form.campaignOverride} — ${t('existingCampaignValue')}` }]
+      : []),
+  ];
 
   const fetchData = async () => {
     setLoading(true);
@@ -151,12 +174,14 @@ export default function RoutingPage() {
         fetch('/api/routing-rules', { cache: 'no-store' }),
         fetch('/api/branches', { cache: 'no-store' }),
         fetch('/api/arbox-accounts', { cache: 'no-store' }),
+        fetch('/api/campaigns?includeLeadCounts=false', { cache: 'no-store' }),
       ]);
-      const [rulesData, branchesData, accountsData] = await Promise.all(responses.map(response => response.json()));
+      const [rulesData, branchesData, accountsData, campaignsData] = await Promise.all(responses.map(response => response.json()));
       let failed = false;
       if (responses[0].ok && rulesData.success) setRules(rulesData.data ?? []); else failed = true;
       if (responses[1].ok && branchesData.success) setBranches(branchesData.data ?? []); else failed = true;
       if (responses[2].ok && accountsData.success) setAccounts(accountsData.data ?? []); else failed = true;
+      if (responses[3].ok && campaignsData.success) setCampaigns(campaignsData.data ?? []);
       if (failed) addToast(t('networkError'), 'error');
     } catch {
       addToast(t('networkError'), 'error');
@@ -382,7 +407,7 @@ export default function RoutingPage() {
               </div>
               {lookupAccountId && lookupAccountId !== form.arboxAccountId && <p className="mt-2 text-xs text-amber-600">{t('loadingArboxOptions')}</p>}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
-                <FormInput label={t('campaignOverride')} name="campaignOverride" value={form.campaignOverride} onChange={set('campaignOverride')} placeholder={t('keepIncomingCampaign')} hint={t('campaignOverrideHint')} />
+                <Select label={t('campaignOverride')} name="campaignOverride" value={form.campaignOverride} onChange={set('campaignOverride')} options={campaignOverrideOptions} hint={t('campaignOverrideManagedHint')} />
                 <TextArea label={t('commentOverride')} name="commentOverride" value={form.commentOverride} onChange={set('commentOverride')} placeholder={t('commentOverridePlaceholder')} rows={3} hint={t('commentOverrideHint')} />
               </div>
             </section>

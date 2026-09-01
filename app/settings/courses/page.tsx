@@ -15,6 +15,16 @@ interface Course {
   _count: { leads: number; campaignMappings: number };
 }
 
+interface Campaign {
+  id: string;
+  name: string;
+  campaignId: string;
+  source: string;
+  courseId: string | null;
+  isActive: boolean;
+  course: { id: string; name: string; isActive: boolean } | null;
+}
+
 interface Mapping {
   id: string;
   source: string;
@@ -28,6 +38,7 @@ interface Mapping {
 const EMPTY_COURSE = { id: '', name: '', isActive: true };
 const EMPTY_MAPPING = {
   id: '',
+  managedCampaignId: '',
   source: '',
   campaignId: '',
   campaignName: '',
@@ -40,6 +51,7 @@ export default function CoursesPage() {
   const { toasts, addToast, removeToast } = useToast();
   const [courses, setCourses] = useState<Course[]>([]);
   const [mappings, setMappings] = useState<Mapping[]>([]);
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [courseForm, setCourseForm] = useState(EMPTY_COURSE);
   const [mappingForm, setMappingForm] = useState(EMPTY_MAPPING);
   const [loading, setLoading] = useState(true);
@@ -55,30 +67,56 @@ export default function CoursesPage() {
     })),
   ], [courses, mappingForm.courseId, t]);
 
-  const sourceOptions = useMemo(() => [
-    { value: '', label: t('allLeadSources') },
-    ...['facebook', 'website', 'manual', 'landing_page', 'unknown'].map(source => ({
-      value: source,
-      label: formatSource(source),
-    })),
-  ], [formatSource, t]);
+  const managedCampaignForMapping = (mapping: Mapping) => campaigns.find(campaign => {
+    if (campaign.source !== mapping.source) return false;
+    if (campaign.campaignId.trim()) {
+      return campaign.campaignId.toLocaleLowerCase('en-US') === mapping.campaignId.toLocaleLowerCase('en-US');
+    }
+    return campaign.name.toLocaleLowerCase('en-US') === mapping.campaignName.toLocaleLowerCase('en-US');
+  });
+
+  const legacyOptionValue = mappingForm.id ? `legacy:${mappingForm.id}` : '';
+  const selectedLegacyMapping = mappingForm.id
+    ? mappings.find(mapping => mapping.id === mappingForm.id && !managedCampaignForMapping(mapping))
+    : undefined;
+  const campaignOptions = [
+    { value: '', label: t('selectManagedCampaign') },
+    ...campaigns
+      .filter(campaign => campaign.isActive || campaign.id === mappingForm.managedCampaignId)
+      .map(campaign => ({
+        value: campaign.id,
+        label: `${campaign.name}${campaign.campaignId ? ` — ${campaign.campaignId}` : ''} — ${formatSource(campaign.source)}`,
+      })),
+    ...(selectedLegacyMapping ? [{
+      value: legacyOptionValue,
+      label: `${selectedLegacyMapping.campaignName || selectedLegacyMapping.campaignId} — ${t('existingCampaignMapping')}`,
+    }] : []),
+  ];
 
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [coursesResponse, mappingsResponse] = await Promise.all([
+      const [coursesResponse, mappingsResponse, campaignsResponse] = await Promise.all([
         fetch('/api/courses', { cache: 'no-store' }),
         fetch('/api/course-mappings', { cache: 'no-store' }),
+        fetch('/api/campaigns?includeLeadCounts=false', { cache: 'no-store' }),
       ]);
-      const [coursesResult, mappingsResult] = await Promise.all([
+      const [coursesResult, mappingsResult, campaignsResult] = await Promise.all([
         coursesResponse.json(),
         mappingsResponse.json(),
+        campaignsResponse.json(),
       ]);
       if (!coursesResponse.ok || !coursesResult.success || !mappingsResponse.ok || !mappingsResult.success) {
         throw new Error('load-failed');
       }
       setCourses(coursesResult.data ?? []);
       setMappings(mappingsResult.data ?? []);
+      if (campaignsResponse.ok && campaignsResult.success) {
+        setCampaigns(campaignsResult.data ?? []);
+      } else {
+        setCampaigns([]);
+        addToast(t('failedToLoadCampaigns'), 'error');
+      }
     } catch {
       addToast(t('failedToLoadCourses'), 'error');
     } finally {
@@ -134,8 +172,28 @@ export default function CoursesPage() {
     }
   };
 
+  const handleManagedCampaignChange = (value: string) => {
+    if (value.startsWith('legacy:')) {
+      setMappingForm(current => ({ ...current, managedCampaignId: value }));
+      return;
+    }
+    const campaign = campaigns.find(item => item.id === value);
+    if (!campaign) {
+      setMappingForm(current => ({ ...current, managedCampaignId: '', source: '', campaignId: '', campaignName: '' }));
+      return;
+    }
+    setMappingForm(current => ({
+      ...current,
+      managedCampaignId: campaign.id,
+      source: campaign.source,
+      campaignId: campaign.campaignId,
+      campaignName: campaign.name,
+      courseId: campaign.courseId || current.courseId,
+    }));
+  };
+
   const saveMapping = async () => {
-    if (!mappingForm.courseId || (!mappingForm.campaignId.trim() && !mappingForm.campaignName.trim())) {
+    if (!mappingForm.courseId || !mappingForm.managedCampaignId) {
       addToast(t('campaignMappingRequired'), 'error');
       return;
     }
@@ -144,7 +202,10 @@ export default function CoursesPage() {
       const response = await fetch(mappingForm.id ? `/api/course-mappings/${mappingForm.id}` : '/api/course-mappings', {
         method: mappingForm.id ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(mappingForm),
+        body: JSON.stringify({
+          ...mappingForm,
+          managedCampaignId: mappingForm.managedCampaignId.startsWith('legacy:') ? '' : mappingForm.managedCampaignId,
+        }),
       });
       const result = await response.json();
       if (!response.ok || !result.success) {
@@ -288,12 +349,13 @@ export default function CoursesPage() {
           </div>
           <div className="px-5 py-4 grid grid-cols-1 md:grid-cols-2 gap-4">
             <Select
-              label={t('source')}
-              name="mappingSource"
-              value={mappingForm.source}
-              onChange={source => setMappingForm(current => ({ ...current, source }))}
-              options={sourceOptions}
-              hint={t('mappingSourceHint')}
+              label={t('campaign')}
+              name="mappingCampaign"
+              value={mappingForm.managedCampaignId}
+              onChange={handleManagedCampaignChange}
+              options={campaignOptions}
+              hint={t('campaignMappingManagedHint')}
+              required
             />
             <Select
               label={t('course')}
@@ -302,22 +364,6 @@ export default function CoursesPage() {
               onChange={courseId => setMappingForm(current => ({ ...current, courseId }))}
               options={courseOptions}
               required
-            />
-            <FormInput
-              label={t('campaignId')}
-              name="mappingCampaignId"
-              value={mappingForm.campaignId}
-              onChange={campaignId => setMappingForm(current => ({ ...current, campaignId }))}
-              placeholder={t('campaignIdPlaceholder')}
-              hint={t('campaignIdentifierHint')}
-            />
-            <FormInput
-              label={t('campaignName')}
-              name="mappingCampaignName"
-              value={mappingForm.campaignName}
-              onChange={campaignName => setMappingForm(current => ({ ...current, campaignName }))}
-              placeholder={t('campaignNamePlaceholder')}
-              hint={t('campaignIdentifierHint')}
             />
             <Select
               label={t('status')}
@@ -360,14 +406,18 @@ export default function CoursesPage() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex gap-2">
-                        <Button size="sm" variant="secondary" onClick={() => setMappingForm({
-                          id: mapping.id,
-                          source: mapping.source,
-                          campaignId: mapping.campaignId,
-                          campaignName: mapping.campaignName,
-                          courseId: mapping.courseId,
-                          isActive: mapping.isActive,
-                        })}>{t('edit')}</Button>
+                        <Button size="sm" variant="secondary" onClick={() => {
+                          const managedCampaign = managedCampaignForMapping(mapping);
+                          setMappingForm({
+                            id: mapping.id,
+                            managedCampaignId: managedCampaign?.id || `legacy:${mapping.id}`,
+                            source: mapping.source,
+                            campaignId: mapping.campaignId,
+                            campaignName: mapping.campaignName,
+                            courseId: mapping.courseId,
+                            isActive: mapping.isActive,
+                          });
+                        }}>{t('edit')}</Button>
                         <Button size="sm" variant="ghost" onClick={() => toggleMapping(mapping)}>{mapping.isActive ? t('deactivate') : t('activate')}</Button>
                         <Button size="sm" variant="danger" loading={deletingMappingId === mapping.id} onClick={() => deleteMapping(mapping)}>{t('delete')}</Button>
                       </div>

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma/client';
 
-const SOURCES = new Set(['', 'facebook', 'website', 'manual', 'landing_page', 'unknown']);
+const SOURCES = new Set(['', 'facebook', 'website', 'manual', 'landing_page', 'rav_messer', 'other', 'unknown']);
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
@@ -45,9 +45,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: false, error: 'נתוני הבקשה אינם תקינים.' }, { status: 400 });
   }
 
-  const source = text(body.source).toLowerCase();
-  const campaignId = text(body.campaignId);
-  const campaignName = text(body.campaignName);
+  const managedCampaignId = text(body.managedCampaignId);
+  const managedCampaign = managedCampaignId
+    ? await prisma.campaign.findUnique({ where: { id: managedCampaignId } })
+    : null;
+  if (managedCampaignId && !managedCampaign) {
+    return NextResponse.json({ success: false, error: 'הקמפיין המנוהל שנבחר אינו קיים.' }, { status: 400 });
+  }
+
+  const source = managedCampaign?.source ?? text(body.source).toLowerCase();
+  const campaignId = managedCampaign?.campaignId ?? text(body.campaignId);
+  const campaignName = managedCampaign?.name ?? text(body.campaignName);
   const courseId = text(body.courseId);
 
   if (!SOURCES.has(source)) {
@@ -69,9 +77,17 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const data = await prisma.campaignCourseMapping.create({
-      data: { source, campaignId, campaignName, courseId, isActive: body.isActive !== false },
-      include: { course: { select: { id: true, name: true, isActive: true } } },
+    const data = await prisma.$transaction(async tx => {
+      if (managedCampaign) {
+        await tx.campaign.update({
+          where: { id: managedCampaign.id },
+          data: { courseId: body.isActive !== false ? courseId : null },
+        });
+      }
+      return tx.campaignCourseMapping.create({
+        data: { source, campaignId, campaignName, courseId, isActive: body.isActive !== false },
+        include: { course: { select: { id: true, name: true, isActive: true } } },
+      });
     });
     return NextResponse.json({ success: true, data }, { status: 201 });
   } catch (error) {

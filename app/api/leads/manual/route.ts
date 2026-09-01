@@ -33,6 +33,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const managedCampaignId = text(body.managedCampaignId);
+    if (managedCampaignId) {
+      const campaign = await prisma.campaign.findFirst({
+        where: { id: managedCampaignId, isActive: true },
+        select: { campaignId: true, name: true, source: true, courseId: true },
+      });
+      if (!campaign) {
+        return NextResponse.json(
+          { success: false, error: 'הקמפיין שנבחר אינו פעיל או אינו קיים.' },
+          { status: 400 }
+        );
+      }
+      body.campaignId = campaign.campaignId;
+      body.campaignName = campaign.name;
+      if (campaign.source) body.source = campaign.source;
+      if (!text(body.courseId) && campaign.courseId) body.courseId = campaign.courseId;
+    }
+
     const courseId = text(body.courseId);
     if (courseId) {
       const course = await prisma.course.findFirst({
