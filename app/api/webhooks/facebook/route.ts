@@ -1,84 +1,141 @@
-// app/api/webhooks/facebook/route.ts
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { getSetting } from '@/lib/modules/settings-service';
-import { normalizeFacebookPayload } from '@/lib/modules/lead-normalizer';
-import { processLead } from '@/lib/modules/lead-processor';
+import { getSetting, getSettings } from '@/lib/modules/settings-service';
+import {
+  facebookFormIds, facebookId, graphErrorDetails, readFacebookForm, readFacebookLead,
+} from '@/lib/modules/facebook-graph';
+import { recordFacebookDelivery, saveFacebookLead } from '@/lib/modules/facebook-delivery';
+import type { FacebookDelivery } from '@/lib/modules/facebook-delivery';
 import { safeLogger } from '@/lib/modules/safe-logger';
 import type { FacebookWebhookPayload } from '@/lib/types';
-import crypto from 'crypto';
 
-// GET: Facebook webhook verification handshake
+export const runtime = 'nodejs';
+
+function equal(left: string, right: string) {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 export async function GET(request: NextRequest) {
-  const { searchParams } = new URL(request.url);
-  const mode = searchParams.get('hub.mode');
-  const token = searchParams.get('hub.verify_token');
-  const challenge = searchParams.get('hub.challenge');
+  const params = request.nextUrl.searchParams;
+  const token = await getSetting('facebookVerifyToken');
+  if (!token) return new NextResponse('Verify token not configured', { status: 500 });
 
-  const verifyToken = await getSetting('facebookVerifyToken');
-
-  if (!verifyToken) {
-    safeLogger.warn('facebook-webhook', 'Verify token not configured in settings');
-    return new NextResponse('Verify token not configured', { status: 500 });
+  if (params.get('hub.mode') === 'subscribe' && equal(token, params.get('hub.verify_token') ?? '')) {
+    return new NextResponse(params.get('hub.challenge'), {
+      headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8' },
+    });
   }
-
-  if (mode === 'subscribe' && token === verifyToken) {
-    safeLogger.info('facebook-webhook', 'Webhook verified');
-    return new NextResponse(challenge, { status: 200 });
-  }
-
-  safeLogger.warn('facebook-webhook', 'Webhook verification failed', { mode, tokenMatch: token === verifyToken });
   return new NextResponse('Forbidden', { status: 403 });
 }
 
-// POST: Receive lead from Facebook Lead Ads
 export async function POST(request: NextRequest) {
   try {
-    const rawBody = await request.text();
-    const appSecret = await getSetting('facebookAppSecret');
-
-    // Verify X-Hub-Signature-256 if app secret is set
-    if (appSecret) {
-      const signature = request.headers.get('x-hub-signature-256');
-      if (!signature) {
-        safeLogger.warn('facebook-webhook', 'Missing X-Hub-Signature-256');
-        return NextResponse.json({ error: 'Missing signature' }, { status: 401 });
-      }
-      const expected = `sha256=${crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex')}`;
-      if (signature !== expected) {
-        safeLogger.warn('facebook-webhook', 'Invalid Facebook signature');
-        return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
+    const raw = await request.text();
+    const settings = await getSettings();
+    const secret = settings.facebookAppSecret;
+    if (settings.facebookAccessToken && !secret) {
+      return NextResponse.json({ error: 'App Secret not configured' }, { status: 503 });
+    }
+    if (secret) {
+      const expected = `sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`;
+      if (!equal(expected, request.headers.get('x-hub-signature-256') ?? '')) {
+        return NextResponse.json({ error: 'Invalid Facebook signature' }, { status: 401 });
       }
     }
 
     let payload: FacebookWebhookPayload;
     try {
-      payload = JSON.parse(rawBody);
+      payload = JSON.parse(raw, (key, value: unknown, context?: { source: string }) => {
+        const numericId = typeof value === 'number' && (key === 'id' || key.endsWith('_id'));
+        return numericId && context?.source ? context.source : value;
+      });
     } catch {
       return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
     }
-
-    if (payload.object !== 'page') {
-      return NextResponse.json({ received: true, skipped: 'not a page event' });
+    if (payload?.object !== 'page' || !Array.isArray(payload.entry)) {
+      return NextResponse.json({ received: true, processed: 0 });
     }
 
-    // Process each entry
-    const results = [];
-    for (const entry of payload.entry ?? []) {
-      for (const change of entry.changes ?? []) {
-        if (change.field !== 'leadgen') continue;
-        const normalized = normalizeFacebookPayload({
-          object: 'page',
-          entry: [{ ...entry, changes: [change] }],
-        });
-        const result = await processLead(normalized);
-        results.push(result);
+    const forms = facebookFormIds(settings.facebookFormIds);
+    const formNames = new Map<string, string>();
+    let processed = 0;
+    let retry = false;
+
+    for (const entry of payload.entry) {
+      if (!Array.isArray(entry?.changes)) continue;
+      for (const change of entry.changes) {
+        if (change?.field !== 'leadgen' || !change.value) continue;
+        const value = change.value;
+        const pageId = facebookId(value.page_id) || facebookId(entry.id);
+        if (!pageId || (settings.facebookPageId && settings.facebookPageId !== pageId)) continue;
+        const formId = facebookId(value.form_id);
+        const leadId = facebookId(value.leadgen_id);
+        const event: FacebookDelivery = {
+          receivedAt: new Date().toISOString(), formId, facebookLeadId: leadId,
+          status: 'received', message: 'התקבלה הודעת ליד מ־Meta.',
+        };
+        await recordFacebookDelivery(settings, event);
+
+        if (!leadId || !formId || (forms.length && !forms.includes(formId))) {
+          await recordFacebookDelivery(settings, {
+            ...event, status: 'skipped', message: 'מזהה הליד או הטופס חסר, או שהטופס לא נבחר.',
+          });
+          continue;
+        }
+
+        try {
+          if (settings.facebookAccessToken) {
+            const details = await readFacebookLead(settings, leadId);
+            if (facebookId(details.id) !== leadId || (details.form_id && facebookId(details.form_id) !== formId)) {
+              throw new Error('Unexpected lead metadata');
+            }
+            const submitted = Date.parse(details.created_time);
+            value.created_time = Number.isFinite(submitted) ? submitted / 1000 : value.created_time;
+            value.ad_id = details.ad_id ?? value.ad_id;
+            value.campaign_id = details.campaign_id ?? value.campaign_id;
+            value.campaign_name = details.campaign_name ?? value.campaign_name;
+            value.field_data = details.field_data ?? [];
+            if (!formNames.has(formId)) {
+              const form = await readFacebookForm(settings, formId).catch(() => null);
+              formNames.set(formId, form?.name ?? '');
+            }
+          } else if (!value.field_data?.length) {
+            await recordFacebookDelivery(settings, {
+              ...event, status: 'error', message: 'יש לשמור Access Token כדי לקרוא את פרטי הליד.',
+            });
+            retry = true;
+            continue;
+          }
+
+          const fields = value.field_data.map(field => field.name).filter(
+            name => typeof name === 'string' && name.length <= 100,
+          ).slice(0, 50);
+          const saved = await saveFacebookLead({
+            object: 'page', entry: [{ ...entry, changes: [change] }],
+          }, leadId, { formName: formNames.get(formId) });
+          const delivered = saved.hasContact && saved.status !== 'invalid';
+          await recordFacebookDelivery(settings, {
+            ...event,
+            fields,
+            status: delivered ? 'delivered' : saved.outcome === 'invalid' ? 'invalid' : 'skipped',
+            message: delivered
+              ? 'פרטי הליד עם שם וטלפון זמינים בלוח הבקרה.'
+              : saved.outcome === 'existing'
+                ? 'מזהה הליד כבר קיים בלוח הבקרה.'
+                : 'הליד התקבל, אך פרטי הקשר לא עברו אימות. בדקו את שדות הטופס.',
+          });
+          processed++;
+        } catch (error) {
+          await recordFacebookDelivery(settings, { ...event, status: 'error', ...graphErrorDetails(error) });
+          retry = true;
+        }
       }
     }
-
-    return NextResponse.json({ received: true, processed: results.length, results });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unknown error';
-    safeLogger.error('facebook-webhook', 'Unhandled error', { message });
+    return NextResponse.json({ received: true, processed, retry }, { status: retry ? 503 : 200 });
+  } catch {
+    safeLogger.error('facebook-webhook', 'Facebook lead delivery could not be processed');
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

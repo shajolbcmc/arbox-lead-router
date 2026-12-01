@@ -44,6 +44,7 @@ model Lead {
   status             String   @default("pending")
   errorMessage       String   @default("")
   arboxResponse      String   @default("")
+  facebookLeadId     String?  @unique
   rawPayload         String   @default("{}")
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt

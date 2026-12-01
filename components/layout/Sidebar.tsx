@@ -12,6 +12,7 @@ const NAV: Array<{ href: string; labelKey: TranslationKey; icon: string }> = [
   { href: '/leads/new',         labelKey: 'newLead',       icon: '＋' },
   { href: '/campaigns',         labelKey: 'campaignManagement', icon: '◉' },
   { href: '/settings',          labelKey: 'settings',      icon: '⚙' },
+  { href: '/settings/facebook', labelKey: 'facebookConnection', icon: '↳' },
   { href: '/settings/branches', labelKey: 'branchManager', icon: '▦' },
   { href: '/settings/routing',  labelKey: 'routingRules',  icon: '⇄' },
   { href: '/settings/courses',  labelKey: 'courseManagement', icon: '◫' },
@@ -47,7 +48,7 @@ export default function Sidebar() {
                   : 'text-slate-400 hover:text-white hover:bg-slate-800'
                 }`}
             >
-              <span className="text-base">{item.icon}</span>
+              <span aria-hidden="true" className="text-base">{item.icon}</span>
               {t(item.labelKey)}
             </Link>
           );

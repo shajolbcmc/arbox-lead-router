@@ -15,7 +15,7 @@ export function validateLead(lead: LeadData): ValidationResult {
     errors.push('נדרש מספר טלפון תקין באורך 7–20 ספרות.');
   }
 
-  if (!lead.email || !EMAIL_REGEX.test(lead.email)) {
+  if ((lead.email || lead.source !== 'facebook') && !EMAIL_REGEX.test(lead.email)) {
     errors.push('נדרשת כתובת אימייל תקינה.');
   }
 

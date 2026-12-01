@@ -328,6 +328,7 @@ export const translations = {
     lookupNoRecords: 'No records were returned, or the API key does not permit access to this endpoint.',
 
     facebookLeadAds: 'Facebook Lead Ads',
+    facebookConnection: 'Facebook Connection',
     facebookLeadAdsDescription: 'Webhook settings for receiving leads from Meta Lead Ads.',
     webhookUrl: 'Webhook URL',
     verifyToken: 'Verify Token',
@@ -823,6 +824,7 @@ export const translations = {
     lookupFailed: 'נכשל',
     lookupNoRecords: 'לא הוחזרו רשומות, או שלמפתח ה־API אין הרשאה לנקודת קצה זו.',
 
+    facebookConnection: 'חיבור Facebook',
     facebookLeadAds: 'Facebook Lead Ads',
     facebookLeadAdsDescription: 'הגדרות Webhook לקבלת לידים מ־Meta Lead Ads.',
     webhookUrl: 'כתובת Webhook',

@@ -4,7 +4,7 @@ import type { AppSettings } from '@/lib/types';
 // TODO: Add AES-256-GCM encryption-at-rest for secret values before production.
 
 const SECRET_KEYS: (keyof AppSettings)[] = [
-  'arboxApiKey', 'facebookAppSecret', 'googlePrivateKey', 'webhookSecret', 'smtpPassword',
+  'arboxApiKey', 'facebookAppSecret', 'facebookVerifyToken', 'facebookAccessToken', 'googlePrivateKey', 'webhookSecret', 'smtpPassword',
 ];
 
 export const MASK = '••••••••';
@@ -21,7 +21,7 @@ const DEFAULTS: AppSettings = {
   arboxDefaultAssigneeId: '',
   arboxAllowSms: 'yes',
   arboxAllowEmail: 'yes',
-  facebookVerifyToken: '', facebookAppSecret: '', facebookPageId: '', facebookFormIds: '',
+  facebookAppId: '', facebookAccessToken: '', facebookVerifyToken: '', facebookAppSecret: '', facebookPageId: '', facebookFormIds: '',
   googleSheetsEnabled: 'false', googleSheetsId: '', googleSheetsName: 'Leads',
   googleServiceEmail: '', googlePrivateKey: '', webhookSecret: '',
   smtpEnabled: 'false', smtpHost: 'smtp.gmail.com', smtpPort: '465', smtpSecure: 'true',
@@ -63,7 +63,7 @@ export async function getSetting(key: keyof AppSettings): Promise<string> {
 export async function saveSettings(updates: Partial<AppSettings>): Promise<void> {
   const normalizedUpdates: Partial<AppSettings> = { ...updates, appLanguage: 'he' };
 
-  await Promise.all(
+  await prisma.$transaction(
     Object.entries(normalizedUpdates).map(([key, value]) => {
       const isSecret = SECRET_KEYS.includes(key as keyof AppSettings);
       return prisma.appSetting.upsert({

@@ -1,6 +1,7 @@
 // app/settings/page.tsx
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import SettingsCard from '@/components/ui/SettingsCard';
 import FormInput from '@/components/ui/FormInput';
@@ -14,10 +15,6 @@ const MASK = '••••••••';
 
 const defaultSettings = {
   appLanguage: 'he' as const,
-  facebookVerifyToken: '',
-  facebookAppSecret: '',
-  facebookPageId: '',
-  facebookFormIds: '',
   googleSheetsEnabled: 'false',
   googleSheetsId: '',
   googleSheetsName: 'Leads',
@@ -41,10 +38,6 @@ function normalizeSettings(data: Record<string, unknown> | undefined): Settings 
   const value = data ?? {};
   return {
     appLanguage: 'he',
-    facebookVerifyToken: String(value.facebookVerifyToken ?? ''),
-    facebookAppSecret: String(value.facebookAppSecret ?? ''),
-    facebookPageId: String(value.facebookPageId ?? ''),
-    facebookFormIds: String(value.facebookFormIds ?? ''),
     googleSheetsEnabled: String(value.googleSheetsEnabled ?? 'false'),
     googleSheetsId: String(value.googleSheetsId ?? ''),
     googleSheetsName: String(value.googleSheetsName ?? 'Leads'),
@@ -156,46 +149,10 @@ export default function SettingsPage() {
 
       <div className="space-y-6">
 
-        {/* ── Facebook ── */}
-        <SettingsCard
-          title={t('facebookLeadAds')}
-          description={t('facebookLeadAdsDescription')}
-        >
-          <div className="bg-slate-50 rounded-lg px-4 py-3 text-xs text-slate-600 font-mono border border-slate-200">
-            {t('webhookUrl')}: <strong dir="ltr">{siteOrigin ? `${siteOrigin}/api/webhooks/facebook` : '/api/webhooks/facebook'}</strong>
-          </div>
-          <FormInput
-            label={t('verifyToken')}
-            name="facebookVerifyToken"
-            value={settings.facebookVerifyToken}
-            onChange={set('facebookVerifyToken')}
-            placeholder="arbox_verify_2025"
-            hint={t('verifyTokenHint')}
-          />
-          <FormInput
-            label={t('appSecret')}
-            name="facebookAppSecret"
-            value={settings.facebookAppSecret}
-            onChange={set('facebookAppSecret')}
-            placeholder={settings.facebookAppSecret === MASK ? MASK : t('facebookAppSecretPlaceholder')}
-            masked
-            hint={t('appSecretHint')}
-          />
-          <FormInput
-            label={t('pageId')}
-            name="facebookPageId"
-            value={settings.facebookPageId}
-            onChange={set('facebookPageId')}
-            placeholder="123456789012345"
-          />
-          <FormInput
-            label={t('formIdsComma')}
-            name="facebookFormIds"
-            value={settings.facebookFormIds}
-            onChange={set('facebookFormIds')}
-            placeholder="111111111,222222222"
-            hint={t('formIdsHint')}
-          />
+        <SettingsCard title={t('facebookConnection')}>
+          <Link href="/settings/facebook" className="text-sm font-medium text-indigo-700 hover:underline">
+            {t('facebookConnection')}
+          </Link>
         </SettingsCard>
 
         {/* ── Google Sheets ── */}

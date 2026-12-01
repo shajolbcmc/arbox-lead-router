@@ -195,6 +195,8 @@ export interface AppSettings {
   arboxAllowSms: string;
   arboxAllowEmail: string;
   facebookVerifyToken: string;
+  facebookAppId: string;
+  facebookAccessToken: string;
   facebookAppSecret: string;
   facebookPageId: string;
   facebookFormIds: string;
@@ -228,6 +230,7 @@ export interface FacebookWebhookPayload {
         page_id: string;
         ad_id?: string;
         campaign_id?: string;
+        campaign_name?: string;
         ad_group_id?: string;
         created_time: number;
         field_data: Array<{

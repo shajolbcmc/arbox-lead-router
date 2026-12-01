@@ -52,8 +52,9 @@ export function normalizeFacebookPayload(payload: FacebookWebhookPayload): LeadD
   // Facebook field names vary by form — these are the most common defaults
   const fullName = get('full_name') || `${get('first_name')} ${get('last_name')}`.trim();
   const { firstName, lastName } = splitName(fullName);
-  const phone = normalizePhone(get('phone_number') || get('phone') || '');
-  const email = normalizeEmail(get('email') || '');
+  const phone = normalizePhone(get('phone_number') || get('phone') || get('whatsapp_number') || get('work_phone_number') || '');
+  const email = normalizeEmail(get('email') || get('work_email') || '');
+  const submitted = change?.created_time ? new Date(change.created_time * 1000) : null;
 
   return {
     ...buildBase('facebook'),
@@ -62,13 +63,14 @@ export function normalizeFacebookPayload(payload: FacebookWebhookPayload): LeadD
     lastName,
     phone,
     email,
-    campaignId: change?.campaign_id ?? change?.ad_group_id ?? '',
-    campaignName: '',
-    formId: change?.form_id ?? '',
+    campaignId: String(change?.campaign_id ?? change?.ad_group_id ?? ''),
+    campaignName: stringValue(change?.campaign_name),
+    formId: String(change?.form_id ?? ''),
     formName: '',
     city: get('city') || get('location') || '',
     selectedBranch: get('branch') || get('preferred_branch') || '',
     message: get('message') || get('notes') || '',
+    createdAt: submitted && Number.isFinite(submitted.getTime()) ? submitted.toISOString() : new Date().toISOString(),
     rawPayload: payload as unknown as Record<string, unknown>,
   };
 }

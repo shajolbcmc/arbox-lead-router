@@ -87,7 +87,8 @@ async function recordLeadEmailNotification(
 
 export async function processLead(
   lead: LeadData,
-  manualDestination?: ManualDestinationSelection
+  manualDestination?: ManualDestinationSelection,
+  facebook?: { leadId: string; dashboardOnly?: boolean }
 ): Promise<ProcessResult> {
   const validation = validateLead(lead);
   const dup = validation.valid ? await checkDuplicate(lead) : { isDuplicate: false };
@@ -139,6 +140,8 @@ export async function processLead(
       status: initialStatus,
       errorMessage: initialError,
       rawPayload: JSON.stringify(lead.rawPayload),
+      facebookLeadId: facebook?.leadId,
+      createdAt: facebook ? new Date(lead.createdAt) : undefined,
       arboxResponse: '',
     },
   });
@@ -166,6 +169,11 @@ export async function processLead(
     return { success: false, leadId, status: 'duplicate', message: `כפילות של ליד ${dup.existingLeadId}` };
   }
   await addEvent(leadId, 'duplicate-check', 'passed', 'לא נמצאה כפילות');
+
+  if (facebook?.dashboardOnly) {
+    await addEvent(leadId, 'facebook-import', 'pending', 'הליד נשמר בלוח הבקרה.');
+    return { success: true, leadId, status: 'pending', message: 'הליד נשמר בלוח הבקרה.' };
+  }
 
   let route: RoutingResult;
   try {
