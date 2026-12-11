@@ -23,6 +23,10 @@ type Check = { label: string; ok: boolean; message: string; code?: number; subco
 type Counts = { found: number; added: number; existing: number; failed: number };
 type ImportReport = Counts & { errors: string[] };
 type Batch = Counts & { after: string };
+type SyncResult = {
+  totals: { added: number; sent: number; existing: number; needsAttention: number };
+  forms: Array<{ formId: string; error?: { message: string; code?: number; subcode?: number; reference?: string } }>;
+};
 const emptyCounts: Counts = { found: 0, added: 0, existing: 0, failed: 0 };
 
 function dateInput(date: Date) {
@@ -57,6 +61,7 @@ export default function FacebookConnectionPage() {
   const [delivery, setDelivery] = useState<FacebookDelivery | null>(null);
   const [forms, setForms] = useState<FacebookForm[] | null>(null);
   const [questions, setQuestions] = useState<Record<string, FacebookQuestion[]>>({});
+  const [syncResult, setSyncResult] = useState<SyncResult | null>(null);
   const [checks, setChecks] = useState<Check[] | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -89,6 +94,7 @@ export default function FacebookConnectionPage() {
     setSettings(current => current ? { ...current, [key]: value } : current);
     setDirty(true);
     setChecks(null);
+    setSyncResult(null);
     setPreview(null);
     setImported(null);
   };
@@ -269,6 +275,23 @@ export default function FacebookConnectionPage() {
             </dl>
           </div> : <p className="text-sm text-slate-500">טרם תועד אירוע ליד עבור החיבור הזה.</p>}
           <p className="text-sm text-slate-600">שדות נפוצים הם שם מלא, טלפון, אימייל ועיר. המידע הזמין תלוי בשאלות שהוגדרו בטופס.</p>
+        </SettingsCard>
+
+        <SettingsCard title="סנכרון לידים חדשים" description="משיכת לידים ישירות מ־Meta והעברתם דרך כללי הניתוב של Arbox.">
+          <Button variant="secondary" loading={busy === 'sync'} disabled={disableActions || !formIds.length}
+            onClick={() => void run('sync', async () => {
+              setSyncResult(null);
+              setSyncResult(await request<SyncResult>('POST', { action: 'sync' }));
+            })}>Sync Recent Leads</Button>
+          {syncResult && <div aria-live="polite" className="space-y-2 text-sm">
+            <p>נוספו {syncResult.totals.added} · נשלחו לארבוקס {syncResult.totals.sent} · כבר קיימים {syncResult.totals.existing} · דורשים טיפול {syncResult.totals.needsAttention}</p>
+            {syncResult.forms.map(({ formId, error }) => error && (
+              <p key={formId} className="text-red-700">
+                {formId} · {error.message}
+                {error.code !== undefined && <code dir="ltr"> Meta {error.code}{error.subcode !== undefined ? ` / ${error.subcode}` : ''}</code>}
+              </p>
+            ))}
+          </div>}
         </SettingsCard>
 
         <SettingsCard title="ייבוא לידים קיימים" description="הלידים נשמרים בלוח הבקרה בלבד.">

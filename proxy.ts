@@ -25,7 +25,7 @@ function isPageRequest(request: NextRequest): boolean {
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  if (isPublicPath(pathname)) return NextResponse.next();
+  if (isPublicPath(pathname) || pathname === '/api/cron/facebook') return NextResponse.next();
 
   const authenticated = await isAdminRequest(request);
   if (authenticated) return NextResponse.next();

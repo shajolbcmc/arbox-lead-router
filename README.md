@@ -59,3 +59,28 @@ by the earlier webhook.
 
 Deploy the Prisma migration before using this feature. The project's existing
 Vercel build command applies pending migrations.
+
+### Sync recent Facebook leads
+
+In **Settings → Facebook Connection**, save the Form IDs to sync. Click
+**Sync Recent Leads** to pull new submissions through the normal Arbox routing
+pipeline. The first sync starts 30 minutes back. Later runs resume from each
+form's checkpoint and overlap the last 10 minutes to catch delayed results.
+Existing Facebook lead IDs are skipped.
+
+For scheduled sync, set the same strong `CRON_SECRET` in the Vercel production
+environment and in **GitHub → Settings → Secrets and variables → Actions →
+New repository secret**. Once this code is deployed, the **Facebook lead sync**
+workflow runs at roughly five-minute intervals from the default branch. Use
+**Actions → Facebook lead sync → Run workflow** for an immediate test. The
+workflow uses the production Arbox URL by default. If it changes, set the
+`ARBOX_SYNC_URL` repository variable to the new full sync URL.
+
+For a supported Vercel plan, Vercel Cron is another way to trigger
+`/api/cron/facebook` using the same secret. Pick one scheduler. Scheduled
+GitHub Actions can be delayed, and GitHub can disable schedules on public
+repositories after 60 days without repository activity.
+
+Scheduled results are available in the GitHub Actions run output. Webhook acceptance and signature failures are visible in Vercel runtime logs. If a run fails while reading a
+form, the next invocation can pick up from its last completed window. The
+existing lead retry action handles saved leads with routing errors.

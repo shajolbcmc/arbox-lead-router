@@ -36,11 +36,13 @@ export async function POST(request: NextRequest) {
     const settings = await getSettings();
     const secret = settings.facebookAppSecret;
     if (settings.facebookAccessToken && !secret) {
+      console.warn('[facebook-webhook] POST rejected: App Secret is missing');
       return NextResponse.json({ error: 'App Secret not configured' }, { status: 503 });
     }
     if (secret) {
       const expected = `sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`;
       if (!equal(expected, request.headers.get('x-hub-signature-256') ?? '')) {
+        console.warn('[facebook-webhook] POST rejected: signature failed');
         return NextResponse.json({ error: 'Invalid Facebook signature' }, { status: 401 });
       }
     }
@@ -52,15 +54,18 @@ export async function POST(request: NextRequest) {
         return numericId && context?.source ? context.source : value;
       });
     } catch {
+      console.warn('[facebook-webhook] POST rejected: malformed JSON');
       return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
     }
     if (payload?.object !== 'page' || !Array.isArray(payload.entry)) {
+      console.info('[facebook-webhook] POST ignored: no Page entries');
       return NextResponse.json({ received: true, processed: 0 });
     }
 
     const forms = facebookFormIds(settings.facebookFormIds);
     const formNames = new Map<string, string>();
     let processed = 0;
+    let ignored = 0;
     let retry = false;
 
     for (const entry of payload.entry) {
@@ -69,7 +74,10 @@ export async function POST(request: NextRequest) {
         if (change?.field !== 'leadgen' || !change.value) continue;
         const value = change.value;
         const pageId = facebookId(value.page_id) || facebookId(entry.id);
-        if (!pageId || (settings.facebookPageId && settings.facebookPageId !== pageId)) continue;
+        if (!pageId || (settings.facebookPageId && settings.facebookPageId !== pageId)) {
+          ignored++;
+          continue;
+        }
         const formId = facebookId(value.form_id);
         const leadId = facebookId(value.leadgen_id);
         const event: FacebookDelivery = {
@@ -79,6 +87,7 @@ export async function POST(request: NextRequest) {
         await recordFacebookDelivery(settings, event);
 
         if (!leadId || !formId || (forms.length && !forms.includes(formId))) {
+          ignored++;
           await recordFacebookDelivery(settings, {
             ...event, status: 'skipped', message: 'מזהה הליד או הטופס חסר, או שהטופס לא נבחר.',
           });
@@ -133,6 +142,7 @@ export async function POST(request: NextRequest) {
         }
       }
     }
+    console.info('[facebook-webhook] POST handled', { processed, ignored, retry });
     return NextResponse.json({ received: true, processed, retry }, { status: retry ? 503 : 200 });
   } catch {
     safeLogger.error('facebook-webhook', 'Facebook lead delivery could not be processed');

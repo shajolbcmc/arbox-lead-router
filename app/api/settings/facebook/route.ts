@@ -4,12 +4,14 @@ import {
   facebookId, graphErrorDetails, importPayload, listFacebookForms, readFacebookAppCallback,
   readFacebookForm, readFacebookFormQuestions, readFacebookLeadPage, readFacebookPage, readFacebookPageSubscription,
 } from '@/lib/modules/facebook-graph';
+import { syncFacebookLeads } from '@/lib/modules/facebook-sync';
 import { readFacebookDelivery, saveFacebookLead } from '@/lib/modules/facebook-delivery';
 import { getPublicSettings, getSettings, MASK, saveSettings } from '@/lib/modules/settings-service';
 import { GET as verifyWebhook } from '@/app/api/webhooks/facebook/route';
 import type { FacebookSettings } from '@/lib/modules/facebook-graph';
 
 export const runtime = 'nodejs';
+export const maxDuration = 60;
 
 function failure(error: string, status = 400) {
   return NextResponse.json({ error }, { status });
@@ -111,6 +113,10 @@ export async function POST(request: NextRequest) {
   if (!body || typeof body !== 'object') return failure('נתוני הבקשה אינם תקינים.');
   const settings = await getSettings();
 
+  if (body.action === 'sync') {
+    const result = await syncFacebookLeads(settings);
+    return NextResponse.json(result, { status: result.error ? 400 : 200 });
+  }
   if (body.action === 'test') {
     return NextResponse.json({ checks: await checkConnection(request, settings) });
   }

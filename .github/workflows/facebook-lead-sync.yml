@@ -1,0 +1,30 @@
+name: Facebook lead sync
+
+on:
+  schedule:
+    - cron: '3-58/5 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: arbox-facebook-lead-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      CRON_SECRET: ${{ secrets.CRON_SECRET }}
+      ARBOX_SYNC_URL: ${{ vars.ARBOX_SYNC_URL || 'https://arbox-lead-router.vercel.app/api/cron/facebook' }}
+    steps:
+      - name: Sync Facebook leads
+        if: env.CRON_SECRET != ''
+        run: |
+          curl --silent --show-error --fail-with-body --max-time 75 \
+            --header "Authorization: Bearer $CRON_SECRET" \
+            "$ARBOX_SYNC_URL"
+      - name: Report missing sync configuration
+        if: env.CRON_SECRET == ''
+        run: echo "::notice::Add the repository secret CRON_SECRET to enable Facebook lead sync."
