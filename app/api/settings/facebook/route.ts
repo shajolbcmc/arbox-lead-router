@@ -113,8 +113,8 @@ export async function POST(request: NextRequest) {
   if (!body || typeof body !== 'object') return failure('נתוני הבקשה אינם תקינים.');
   const settings = await getSettings();
 
-  if (body.action === 'sync') {
-    const result = await syncFacebookLeads(settings);
+  if (body.action === 'sync' || body.action === 'sync-last-day') {
+    const result = await syncFacebookLeads(settings, body.action === 'sync-last-day');
     return NextResponse.json(result, { status: result.error ? 400 : 200 });
   }
   if (body.action === 'test') {

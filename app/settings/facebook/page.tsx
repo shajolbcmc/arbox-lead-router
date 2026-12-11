@@ -24,8 +24,14 @@ type Counts = { found: number; added: number; existing: number; failed: number }
 type ImportReport = Counts & { errors: string[] };
 type Batch = Counts & { after: string };
 type SyncResult = {
-  totals: { added: number; sent: number; existing: number; needsAttention: number };
-  forms: Array<{ formId: string; error?: { message: string; code?: number; subcode?: number; reference?: string } }>;
+  totals: { found: number; pendingExisting: number; added: number; sent: number; existing: number; needsAttention: number };
+  forms: Array<{
+    formId: string;
+    checkedFrom?: string;
+    checkedUntil?: string;
+    found: number;
+    error?: { message: string; code?: number; subcode?: number; reference?: string };
+  }>;
 };
 const emptyCounts: Counts = { found: 0, added: 0, existing: 0, failed: 0 };
 
@@ -278,18 +284,34 @@ export default function FacebookConnectionPage() {
         </SettingsCard>
 
         <SettingsCard title="סנכרון לידים חדשים" description="משיכת לידים ישירות מ־Meta והעברתם דרך כללי הניתוב של Arbox.">
-          <Button variant="secondary" loading={busy === 'sync'} disabled={disableActions || !formIds.length}
-            onClick={() => void run('sync', async () => {
-              setSyncResult(null);
-              setSyncResult(await request<SyncResult>('POST', { action: 'sync' }));
-            })}>Sync Recent Leads</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" loading={busy === 'sync'} disabled={disableActions || !formIds.length}
+              onClick={() => void run('sync', async () => {
+                setSyncResult(null);
+                setSyncResult(await request<SyncResult>('POST', { action: 'sync' }));
+              })}>Sync Recent Leads</Button>
+            <Button variant="secondary" loading={busy === 'sync-last-day'} disabled={disableActions || !formIds.length}
+              onClick={() => void run('sync-last-day', async () => {
+                setSyncResult(null);
+                setSyncResult(await request<SyncResult>('POST', { action: 'sync-last-day' }));
+              })}>Sync Last 24 Hours</Button>
+          </div>
           {syncResult && <div aria-live="polite" className="space-y-2 text-sm">
-            <p>נוספו {syncResult.totals.added} · נשלחו לארבוקס {syncResult.totals.sent} · כבר קיימים {syncResult.totals.existing} · דורשים טיפול {syncResult.totals.needsAttention}</p>
-            {syncResult.forms.map(({ formId, error }) => error && (
-              <p key={formId} className="text-red-700">
-                {formId} · {error.message}
-                {error.code !== undefined && <code dir="ltr"> Meta {error.code}{error.subcode !== undefined ? ` / ${error.subcode}` : ''}</code>}
-              </p>
+            <p>נמצאו {syncResult.totals.found} · נוספו {syncResult.totals.added} · נשלחו לארבוקס {syncResult.totals.sent} · כבר קיימים {syncResult.totals.existing} · דורשים טיפול {syncResult.totals.needsAttention}</p>
+            {syncResult.totals.pendingExisting > 0 && <p className="text-amber-800">
+              {syncResult.totals.pendingExisting} לידים שכבר קיימים עדיין בהמתנה.
+            </p>}
+            {syncResult.forms.map(({ formId, checkedFrom, checkedUntil, found, error }) => (
+              <div key={formId} className="rounded-lg border border-slate-200 p-3">
+                <p>טופס {formId} · לידים שנמצאו {found}</p>
+                {checkedFrom && checkedUntil && <p className="text-slate-600">
+                  {new Date(checkedFrom).toLocaleString('he-IL')} עד {new Date(checkedUntil).toLocaleString('he-IL')}
+                </p>}
+                {error && <p className="text-red-700">
+                  {error.message}
+                  {error.code !== undefined && <code dir="ltr"> Meta {error.code}{error.subcode !== undefined ? ` / ${error.subcode}` : ''}</code>}
+                </p>}
+              </div>
             ))}
           </div>}
         </SettingsCard>
